@@ -28,6 +28,11 @@ Environment Variables:
   AUTH_ENABLED            Enable token authentication
   AUTH_TOKENS             Comma-separated list of valid tokens
   LOG_LEVEL               Logging level: debug | info | warn | error
+  SELF_HEALING_ENABLED    Enable AI self-healing for task failures (default: true)
+  OPENROUTER_API_KEY      OpenRouter API key for AI self-healing
+  OPENROUTER_MODEL        OpenRouter model (default: openai/gpt-5.5)
+  SELF_HEALING_MAX_ATTEMPTS
+                          Max healing attempts per failed command (default: 3)
 
 Examples:
   moonsurf                          Start the MCP server

@@ -61,6 +61,7 @@
         "access": "public"
     },
     "dependencies": {
+        "openai": "^6.34.0",
         "ws": "^8.18.0"
     },
     "devDependencies": {

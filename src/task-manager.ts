@@ -9,12 +9,17 @@ import { EventEmitter } from 'events';
 import { instanceManager } from './instance-manager.js';
 import { handleMCPRequest } from './mcp-handler.js';
 import { getConfig } from './config.js';
+import { selfHealingManager } from './self-healing-manager.js';
 import type {
+    HealingEvent,
+    HealingSummary,
     Task,
     TaskCommand,
+    TaskCommandInput,
     TaskStatus,
     CommandStatus,
     TaskSubmitMessage,
+    TaskHealingEventMessage,
     TaskProgressMessage,
     TaskCompleteMessage,
 } from './types.js';
@@ -99,6 +104,10 @@ class TaskManager extends EventEmitter {
             currentCommandIndex: 0,
             createdAt: Date.now(),
             metadata: message.metadata,
+            selfHealing: {
+                enabled: message.self_healing?.enabled ?? config.selfHealing.enabled,
+            },
+            healingEvents: [],
         };
 
         // Store task
@@ -171,6 +180,12 @@ class TaskManager extends EventEmitter {
 
             // Stop on error
             if (command.status === 'error') {
+                const healed = await this.trySelfHeal(task, command, i);
+                if (healed) {
+                    i = i - 1;
+                    continue;
+                }
+
                 task.status = 'failed';
                 task.error = {
                     code: command.error?.code || 'COMMAND_FAILED',
@@ -257,6 +272,7 @@ class TaskManager extends EventEmitter {
 
             // Emit progress: success
             this.emitProgress(task, command, index);
+            this.emitHealingOutcome(task, command, index, true, 'Healed command completed successfully');
 
         } catch (error) {
             command.status = 'error';
@@ -268,9 +284,113 @@ class TaskManager extends EventEmitter {
 
             // Emit progress: error
             this.emitProgress(task, command, index);
+            this.emitHealingOutcome(task, command, index, false, command.error.message);
 
             console.error(`[TaskManager] Command ${command.id} failed: ${command.error.message}`);
         }
+    }
+
+    /**
+     * Ask the AI self-healing layer to rewrite the failed command and task suffix.
+     */
+    private async trySelfHeal(task: Task, command: TaskCommand, index: number): Promise<boolean> {
+        const config = getConfig();
+        const attempt = this.getHealingAttemptCount(task, index) + 1;
+
+        if (attempt > config.selfHealing.maxAttempts) {
+            const attemptId = `heal_${task.id}_${index}_${attempt}`;
+            this.recordHealingEvent(task, {
+                id: attemptId,
+                taskId: task.id,
+                commandId: command.id,
+                commandIndex: index,
+                attempt,
+                status: 'gave_up',
+                timestamp: Date.now(),
+                outcome: 'failed',
+                reason: `Self-healing attempt budget exhausted (${config.selfHealing.maxAttempts})`,
+            });
+            return false;
+        }
+
+        const result = await selfHealingManager.planRepair({
+            task,
+            command,
+            commandIndex: index,
+            attempt,
+            emitEvent: event => this.recordHealingEvent(task, event),
+        });
+
+        if (!result.recovered || !result.commands || !result.attemptId) {
+            return false;
+        }
+
+        this.applyHealedCommands(task, index, result.commands, result.attemptId);
+        return true;
+    }
+
+    /**
+     * Replace the failed command and remainder with the validated AI rewrite.
+     */
+    private applyHealedCommands(
+        task: Task,
+        failedIndex: number,
+        rewrittenCommands: TaskCommandInput[],
+        healingAttemptId: string
+    ): void {
+        const prefix = task.commands.slice(0, failedIndex);
+        const suffix = rewrittenCommands.slice(failedIndex).map((cmd, offset): TaskCommand => {
+            const index = failedIndex + offset;
+            return {
+                id: `${task.id}_cmd_${index}`,
+                tool_name: cmd.tool_name,
+                intention: cmd.intention,
+                args: cmd.args,
+                status: 'pending' as CommandStatus,
+                healedBy: [healingAttemptId],
+            };
+        });
+
+        task.commands = [...prefix, ...suffix];
+        task.currentCommandIndex = failedIndex;
+    }
+
+    private getHealingAttemptCount(task: Task, commandIndex: number): number {
+        return task.healingEvents.filter(event =>
+            event.commandIndex === commandIndex && event.status === 'started'
+        ).length;
+    }
+
+    private emitHealingOutcome(
+        task: Task,
+        command: TaskCommand,
+        index: number,
+        succeeded: boolean,
+        reason: string
+    ): void {
+        const attemptId = command.healedBy?.[command.healedBy.length - 1];
+        if (!attemptId) return;
+
+        const alreadyRecorded = task.healingEvents.some(event =>
+            event.id === attemptId && (event.status === 'retry_succeeded' || event.status === 'retry_failed')
+        );
+        if (alreadyRecorded) return;
+
+        const startedEvent = task.healingEvents.find(event =>
+            event.id === attemptId && event.status === 'started'
+        );
+
+        this.recordHealingEvent(task, {
+            id: attemptId,
+            taskId: task.id,
+            commandId: command.id,
+            commandIndex: index,
+            attempt: startedEvent?.attempt || 0,
+            status: succeeded ? 'retry_succeeded' : 'retry_failed',
+            timestamp: Date.now(),
+            outcome: succeeded ? 'success' : 'failed',
+            reason,
+        });
     }
 
     /**
@@ -319,9 +439,37 @@ class TaskManager extends EventEmitter {
             intention: command.intention,
             result: command.status === 'success' ? command.result : undefined,
             error: command.status === 'error' ? command.error : undefined,
+            healingSummary: this.getHealingSummary(task),
         };
 
         this.emit('progress', progressMessage);
+    }
+
+    /**
+     * Emit and persist a self-healing event.
+     */
+    private recordHealingEvent(task: Task, event: HealingEvent): void {
+        task.healingEvents.push(event);
+
+        const message: TaskHealingEventMessage = {
+            type: 'task_healing_event',
+            ...event,
+        };
+
+        this.emit('healing', message);
+    }
+
+    private getHealingSummary(task: Task): HealingSummary {
+        const attempts = task.healingEvents.filter(event => event.status === 'started').length;
+        const succeeded = task.healingEvents.some(event => event.status === 'retry_succeeded');
+        const lastStatus = task.healingEvents[task.healingEvents.length - 1]?.status;
+
+        return {
+            attempted: attempts > 0,
+            attempts,
+            succeeded,
+            lastStatus,
+        };
     }
 
     /**
@@ -341,6 +489,7 @@ class TaskManager extends EventEmitter {
                 successfulCommands: successCount,
                 failedCommandIndex: failedIndex >= 0 ? failedIndex : undefined,
                 duration: task.completedAt! - task.startedAt!,
+                healingSummary: this.getHealingSummary(task),
             },
             error: task.error,
             results: task.commands.map(c => ({
@@ -348,6 +497,7 @@ class TaskManager extends EventEmitter {
                 status: c.status,
                 result: c.result,
                 error: c.error,
+                healedBy: c.healedBy,
             })),
         };
 

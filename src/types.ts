@@ -90,6 +90,62 @@ export const config = {
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export type CommandStatus = 'pending' | 'running' | 'success' | 'error' | 'skipped';
 
+export interface TaskCommandInput {
+    tool_name: string;
+    intention: string;
+    args: Record<string, unknown>;
+}
+
+export interface SelfHealingOptions {
+    enabled?: boolean;
+}
+
+export type HealingEventStatus =
+    | 'started'
+    | 'context_collected'
+    | 'model_requested'
+    | 'model_response'
+    | 'validation_failed'
+    | 'retry_started'
+    | 'retry_succeeded'
+    | 'retry_failed'
+    | 'gave_up'
+    | 'skipped';
+
+export interface HealingEvent {
+    id: string;
+    taskId: string;
+    commandId: string;
+    commandIndex: number;
+    attempt: number;
+    status: HealingEventStatus;
+    timestamp: number;
+    model?: string;
+    reason?: string;
+    outcome?: 'success' | 'failed' | 'skipped';
+    validationErrors?: string[];
+    proposedCommands?: TaskCommandInput[];
+    acceptedCommands?: TaskCommandInput[];
+    error?: {
+        code: string;
+        message: string;
+    };
+    context?: {
+        url?: string;
+        origin?: string;
+        title?: string;
+        viewportElements?: number;
+        screenshotIncluded?: boolean;
+    };
+}
+
+export interface HealingSummary {
+    attempted: boolean;
+    attempts: number;
+    succeeded: boolean;
+    lastStatus?: HealingEventStatus;
+}
+
 export interface TaskCommand {
     id: string;
     tool_name: string;
@@ -103,6 +159,7 @@ export interface TaskCommand {
         code: string;
         message: string;
     };
+    healedBy?: string[];
 }
 
 export interface Task {
@@ -122,6 +179,10 @@ export interface Task {
         commandId?: string;
     };
     metadata?: Record<string, unknown>;
+    selfHealing?: {
+        enabled: boolean;
+    };
+    healingEvents: HealingEvent[];
 }
 
 // ============================================================================
@@ -133,11 +194,8 @@ export interface TaskSubmitMessage {
     task_name: string;
     task_intention: string;
     instanceId?: string;
-    commands: Array<{
-        tool_name: string;
-        intention: string;
-        args: Record<string, unknown>;
-    }>;
+    commands: TaskCommandInput[];
+    self_healing?: SelfHealingOptions;
     metadata?: Record<string, unknown>;
 }
 
@@ -164,6 +222,11 @@ export interface TaskProgressMessage {
         code: string;
         message: string;
     };
+    healingSummary?: HealingSummary;
+}
+
+export interface TaskHealingEventMessage extends HealingEvent {
+    type: 'task_healing_event';
 }
 
 export interface TaskCompleteMessage {
@@ -176,6 +239,7 @@ export interface TaskCompleteMessage {
         successfulCommands: number;
         failedCommandIndex?: number;
         duration: number;
+        healingSummary?: HealingSummary;
     };
     error?: {
         code: string;
@@ -190,6 +254,7 @@ export interface TaskCompleteMessage {
             code: string;
             message: string;
         };
+        healedBy?: string[];
     }>;
 }
 
@@ -210,6 +275,7 @@ export interface TaskListResponseMessage {
         totalCommands: number;
         createdAt: number;
         startedAt?: number;
+        healingSummary?: HealingSummary;
     }>;
 }
 
@@ -263,6 +329,7 @@ export type TaskClientMessage =
 export type TaskServerMessage =
     | TaskSubmitResponseMessage
     | TaskProgressMessage
+    | TaskHealingEventMessage
     | TaskCompleteMessage
     | TaskListResponseMessage
     | TaskStatusResponseMessage

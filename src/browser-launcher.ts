@@ -359,6 +359,55 @@ class BrowserLauncher {
         ) || null;
     }
 
+    private parseToolContent(result: unknown): unknown {
+        if (typeof result === 'object' && result !== null && 'content' in result) {
+            const content = (result as { content?: Array<{ type: string; text?: string }> }).content;
+            const text = content?.find(item => item.type === 'text' && item.text)?.text;
+            if (text) {
+                try {
+                    return JSON.parse(text);
+                } catch {
+                    return text;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private getTabId(result: unknown): number | undefined {
+        const parsed = this.parseToolContent(result);
+        if (typeof parsed === 'object' && parsed !== null && 'tabId' in parsed) {
+            const tabId = (parsed as { tabId?: unknown }).tabId;
+            return typeof tabId === 'number' ? tabId : undefined;
+        }
+        return undefined;
+    }
+
+    private async closeStartupBlankTabs(instanceId: string, keepTabId?: number): Promise<void> {
+        const result = await instanceManager.callTool(instanceId, 'browser_tab_list', {});
+        const parsed = this.parseToolContent(result);
+
+        if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as { tabs?: unknown }).tabs)) {
+            return;
+        }
+
+        const tabs = (parsed as { tabs: Array<{ id?: number; url?: string }> }).tabs;
+        for (const tab of tabs) {
+            if (tab.id === undefined || tab.id === keepTabId) {
+                continue;
+            }
+
+            if (tab.url === 'about:blank' || tab.url === 'chrome://newtab/') {
+                try {
+                    await instanceManager.callTool(instanceId, 'browser_tab_close', { tabId: tab.id });
+                } catch (error) {
+                    console.error(`[BrowserLauncher] Failed to close startup tab ${tab.id}:`, error);
+                }
+            }
+        }
+    }
+
     async launch(options: LaunchOptions = {}): Promise<LaunchResult> {
         // Validate options
         if (options.profile && options.mode && options.mode !== 'chrome') {
@@ -522,8 +571,12 @@ class BrowserLauncher {
             args.push('--headless=new');
         }
 
-        // Default to Google if no URL specified
-        args.push(options.url || 'https://www.google.com');
+        // Start on a controlled blank page, then create the usable first tab
+        // after the extension registers. Passing a requested URL directly to
+        // Chrome can race with extension startup and make the launcher miss
+        // the already-opened tab.
+        const targetUrl = options.url;
+        args.push('about:blank');
 
         console.error(`[BrowserLauncher] Mode: ${mode}`);
         console.error(`[BrowserLauncher] Launching: ${chromePath}`);
@@ -569,6 +622,21 @@ class BrowserLauncher {
         }
 
         console.error(`[BrowserLauncher] Extension connected: ${newInstance.id}, Port: ${newInstance.port}`);
+
+        // Create exactly one usable first tab after the extension is connected
+        // and the instance is known. Use tab creation instead of CDP navigation
+        // because the startup active tab may be chrome://newtab/, which CDP
+        // intentionally cannot access. If no URL is requested, keep the browser
+        // on about:blank so task command 0 owns navigation.
+        try {
+            const openResult = await instanceManager.callTool(newInstance.id, 'browser_tab_new', {
+                url: targetUrl || 'about:blank',
+            });
+            await this.closeStartupBlankTabs(newInstance.id, this.getTabId(openResult));
+        } catch (error) {
+            chromeProcess.kill('SIGTERM');
+            throw new Error(`Browser connected but failed to open start URL: ${error instanceof Error ? error.message : String(error)}`);
+        }
 
         // Set up process event handlers with actual instance ID
         chromeProcess.on('error', (error) => {

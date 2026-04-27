@@ -18,6 +18,7 @@ import type {
     TaskCancelRequestMessage,
     TaskSubscribeMessage,
     TaskSubscribeInstanceMessage,
+    TaskHealingEventMessage,
     TaskProgressMessage,
     TaskCompleteMessage,
     TaskClientMessage,
@@ -202,6 +203,7 @@ function handleTaskList(client: TaskClient, message: TaskListRequestMessage): vo
             totalCommands: t.commands.length,
             createdAt: t.createdAt,
             startedAt: t.startedAt,
+            healingSummary: getHealingSummary(t),
         })),
     });
 }
@@ -248,9 +250,26 @@ function setupTaskManagerListeners(): void {
         broadcastToSubscribers(progress.taskId, progress);
     });
 
+    taskManager.on('healing', (event: TaskHealingEventMessage) => {
+        broadcastToSubscribers(event.taskId, event);
+    });
+
     taskManager.on('complete', (complete: TaskCompleteMessage) => {
         broadcastToSubscribers(complete.taskId, complete);
     });
+}
+
+function getHealingSummary(task: Task) {
+    const attempts = task.healingEvents.filter(event => event.status === 'started').length;
+    const succeeded = task.healingEvents.some(event => event.status === 'retry_succeeded');
+    const lastStatus = task.healingEvents[task.healingEvents.length - 1]?.status;
+
+    return {
+        attempted: attempts > 0,
+        attempts,
+        succeeded,
+        lastStatus,
+    };
 }
 
 function broadcastToSubscribers(taskId: string, message: unknown): void {

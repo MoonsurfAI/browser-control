@@ -18,7 +18,7 @@ import { handleMCPRequest, getMCPToolsList, executeToolREST } from './mcp-handle
 import { getConfig, printConfigSummary, validateConfig, ServerConfig } from './config.js';
 import { taskManager } from './task-manager.js';
 import { getTaskWebSocketUrl } from './task-websocket-server.js';
-import type { RegistrationRequest, TaskSubmitMessage, TaskStatus } from './types.js';
+import type { RegistrationRequest, Task, TaskSubmitMessage, TaskStatus } from './types.js';
 
 interface SSEClient {
     res: ServerResponse;
@@ -199,6 +199,19 @@ function sendSSE(res: ServerResponse, event: string, data: unknown): void {
 
 function sendError(res: ServerResponse, status: number, message: string, config: ServerConfig, origin?: string): void {
     sendJson(res, status, { error: message }, config, origin);
+}
+
+function getHealingSummary(task: Task) {
+    const attempts = task.healingEvents.filter(event => event.status === 'started').length;
+    const succeeded = task.healingEvents.some(event => event.status === 'retry_succeeded');
+    const lastStatus = task.healingEvents[task.healingEvents.length - 1]?.status;
+
+    return {
+        attempted: attempts > 0,
+        attempts,
+        succeeded,
+        lastStatus,
+    };
 }
 
 // ============================================================================
@@ -441,6 +454,7 @@ function createRequestHandler(config: ServerConfig) {
                     createdAt: t.createdAt,
                     startedAt: t.startedAt,
                     completedAt: t.completedAt,
+                    healingSummary: getHealingSummary(t),
                 })),
                 wsEndpoint: getTaskWebSocketUrl(),
             }, config, origin);

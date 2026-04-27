@@ -410,6 +410,45 @@ Use cases:
 
 ---
 
+## Self-Healing
+
+Tasks use AI self-healing by default when `SELF_HEALING_ENABLED=true` and `OPENROUTER_API_KEY` is configured.
+
+When a command fails, Moonsurf can:
+
+1. Capture the current page URL, title, viewport DOM, and screenshot.
+2. Ask OpenRouter to rewrite the full task command list.
+3. Validate the rewrite against tool schemas and same-origin safety rules.
+4. Resume from the failed command with the accepted rewrite.
+
+Disable self-healing for a single task:
+
+```json
+{
+  "task_name": "Strict Test",
+  "task_intention": "Fail without AI repair",
+  "self_healing": { "enabled": false },
+  "commands": [...]
+}
+```
+
+Task details include `healingEvents`, and progress streams may emit `task_healing_event` messages with statuses such as:
+
+- `started`
+- `context_collected`
+- `model_requested`
+- `model_response`
+- `validation_failed`
+- `retry_started`
+- `retry_succeeded`
+- `retry_failed`
+- `gave_up`
+- `skipped`
+
+If OpenRouter is not configured, healing is skipped and the task runner keeps the normal fail-fast behavior.
+
+---
+
 ## Validation Rules
 
 ### Task Validation

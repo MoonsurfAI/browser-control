@@ -62,6 +62,18 @@ export interface ServerConfig {
         commandTimeout: number;
         maxQueueSize: number;
     };
+
+    // AI self-healing for task execution
+    selfHealing: {
+        enabled: boolean;
+        openRouterApiKey?: string;
+        openRouterBaseUrl: string;
+        openRouterModel: string;
+        maxAttempts: number;
+        maxRepairCommands: number;
+        timeout: number;
+        includeScreenshot: boolean;
+    };
 }
 
 function parseBoolean(value: string | undefined, defaultValue: boolean): boolean {
@@ -140,6 +152,18 @@ export function loadConfig(): ServerConfig {
             commandTimeout: parseNumber(process.env.TASKS_COMMAND_TIMEOUT, 60000),
             maxQueueSize: parseNumber(process.env.TASKS_MAX_QUEUE_SIZE, 100),
         },
+
+        // AI self-healing
+        selfHealing: {
+            enabled: parseBoolean(process.env.SELF_HEALING_ENABLED, true),
+            openRouterApiKey: process.env.OPENROUTER_API_KEY,
+            openRouterBaseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
+            openRouterModel: process.env.OPENROUTER_MODEL || 'openai/gpt-5.5',
+            maxAttempts: parseNumber(process.env.SELF_HEALING_MAX_ATTEMPTS, 3),
+            maxRepairCommands: parseNumber(process.env.SELF_HEALING_MAX_REPAIR_COMMANDS, 8),
+            timeout: parseNumber(process.env.SELF_HEALING_TIMEOUT, 45000),
+            includeScreenshot: parseBoolean(process.env.SELF_HEALING_INCLUDE_SCREENSHOT, true),
+        },
     };
 }
 
@@ -189,6 +213,10 @@ export function validateConfig(config: ServerConfig): { valid: boolean; warnings
         warnings.push('CORS enabled but no origins specified - all origins will be allowed');
     }
 
+    if (config.selfHealing.enabled && !config.selfHealing.openRouterApiKey) {
+        warnings.push('AI self-healing enabled but OPENROUTER_API_KEY is not configured; healing will be skipped on failures');
+    }
+
     return {
         valid: errors.length === 0,
         warnings,
@@ -215,6 +243,7 @@ export function printConfigSummary(config: ServerConfig): void {
     console.error(`[Config]   Rate Limit: ${config.rateLimit.enabled ? 'ENABLED' : 'disabled'} (max: ${config.rateLimit.maxCallsPerMinute}/min)`);
     console.error(`[Config]   Headless Default: ${config.browser.headlessDefault}`);
     console.error(`[Config]   Tasks: ${config.tasks.enabled ? 'ENABLED' : 'disabled'} (port: ${config.tasks.wsPort}, timeout: ${config.tasks.commandTimeout}ms)`);
+    console.error(`[Config]   Self-Healing: ${config.selfHealing.enabled ? 'ENABLED' : 'disabled'} (model: ${config.selfHealing.openRouterModel}, attempts: ${config.selfHealing.maxAttempts})`);
 
     const validation = validateConfig(config);
     if (validation.warnings.length > 0) {

@@ -306,6 +306,88 @@ Maximum number of tasks that can be queued per browser instance.
 | Type | Integer |
 | Example | `TASKS_MAX_QUEUE_SIZE=50` |
 
+## AI Self-Healing
+
+### SELF_HEALING_ENABLED
+
+Enable AI-assisted repair for failed task commands.
+
+| Property | Value |
+|----------|-------|
+| Default | `true` |
+| Type | Boolean |
+| Example | `SELF_HEALING_ENABLED=false` |
+
+### OPENROUTER_API_KEY
+
+OpenRouter API key used for self-healing calls. If self-healing is enabled but this is not set, task failures use the normal fail-fast behavior and record a skipped healing event.
+
+| Property | Value |
+|----------|-------|
+| Default | (none) |
+| Type | String |
+| Example | `OPENROUTER_API_KEY=sk-or-v1-...` |
+
+### OPENROUTER_MODEL
+
+OpenRouter model used to plan task repairs.
+
+| Property | Value |
+|----------|-------|
+| Default | `openai/gpt-5.5` |
+| Type | String |
+| Example | `OPENROUTER_MODEL=openai/gpt-5.5` |
+
+### OPENROUTER_BASE_URL
+
+OpenAI-compatible OpenRouter API base URL.
+
+| Property | Value |
+|----------|-------|
+| Default | `https://openrouter.ai/api/v1` |
+| Type | URL |
+| Example | `OPENROUTER_BASE_URL=https://openrouter.ai/api/v1` |
+
+### SELF_HEALING_MAX_ATTEMPTS
+
+Maximum repair attempts for each failed command.
+
+| Property | Value |
+|----------|-------|
+| Default | `3` |
+| Type | Integer |
+| Example | `SELF_HEALING_MAX_ATTEMPTS=1` |
+
+### SELF_HEALING_MAX_REPAIR_COMMANDS
+
+Maximum number of rewritten commands allowed from the failed command through the end of the repaired task suffix.
+
+| Property | Value |
+|----------|-------|
+| Default | `8` |
+| Type | Integer |
+| Example | `SELF_HEALING_MAX_REPAIR_COMMANDS=5` |
+
+### SELF_HEALING_TIMEOUT
+
+Timeout for the OpenRouter repair request in milliseconds.
+
+| Property | Value |
+|----------|-------|
+| Default | `45000` |
+| Type | Integer |
+| Example | `SELF_HEALING_TIMEOUT=60000` |
+
+### SELF_HEALING_INCLUDE_SCREENSHOT
+
+Include the current viewport screenshot in the AI repair context.
+
+| Property | Value |
+|----------|-------|
+| Default | `true` |
+| Type | Boolean |
+| Example | `SELF_HEALING_INCLUDE_SCREENSHOT=false` |
+
 ## Example Configurations
 
 ### Development
