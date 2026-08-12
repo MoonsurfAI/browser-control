@@ -34,6 +34,9 @@ interface RateLimitEntry {
 const sseClients = new Map<string, SSEClient>();
 const rateLimitMap = new Map<string, RateLimitEntry>();
 
+// Well under the ~100s idle timeout imposed by Cloudflare tunnels and most proxies.
+const SSE_HEARTBEAT_INTERVAL_MS = 30000;
+
 // ============================================================================
 // Utility Functions
 // ============================================================================
@@ -54,6 +57,28 @@ function getClientIP(req: IncomingMessage): string {
         return ips.split(',')[0].trim();
     }
     return req.socket.remoteAddress || 'unknown';
+}
+
+/**
+ * True only for requests that arrived directly over loopback.
+ *
+ * Deliberately reads req.socket.remoteAddress rather than calling getClientIP():
+ * getClientIP() honours X-Forwarded-For, which any caller can set, so using it
+ * here would let a remote client claim to be 127.0.0.1. Requests carrying
+ * forwarding headers are rejected outright as well, so a reverse proxy pointed
+ * at 127.0.0.1:PORT cannot launder external traffic into this exemption.
+ */
+function isLoopbackRequest(req: IncomingMessage): boolean {
+    if (req.headers['x-forwarded-for'] || req.headers['forwarded'] || req.headers['x-real-ip']) {
+        return false;
+    }
+
+    const addr = req.socket.remoteAddress;
+    if (!addr) {
+        return false;
+    }
+
+    return addr === '::1' || addr === '::ffff:127.0.0.1' || addr.startsWith('127.');
 }
 
 function getServerBaseUrl(config: ServerConfig): string {
@@ -309,8 +334,14 @@ function createRequestHandler(config: ServerConfig) {
         }
 
         // Authentication check for protected endpoints
+        //
+        // /register is exempt for loopback callers only. The browser extension runs
+        // on the same host as the server and has no way to be handed a token, so
+        // with auth enabled it could never register and every browser tool would
+        // fail with "No connected browser instances".
         const protectedPaths = ['/sse', '/message', '/register', '/instances', '/tasks', '/api'];
-        if (protectedPaths.some(p => url.pathname.startsWith(p))) {
+        const isLocalExtensionRegistration = url.pathname === '/register' && isLoopbackRequest(req);
+        if (!isLocalExtensionRegistration && protectedPaths.some(p => url.pathname.startsWith(p))) {
             if (!isAuthenticated(config, req, url)) {
                 auditLog(config, 'AUTH_FAILED', { ip: clientIP, path: url.pathname });
                 sendError(res, 401, 'Authentication required', config, origin);
@@ -342,7 +373,18 @@ function createRequestHandler(config: ServerConfig) {
             const messageUrl = `${baseUrl}/message?sessionId=${sessionId}`;
             sendSSE(res, 'endpoint', messageUrl);
 
+            // An idle MCP session sends nothing between tool calls, and proxies close
+            // idle streams (a Cloudflare tunnel drops at ~100s). Emit an SSE comment
+            // line periodically; clients ignore lines starting with ':'.
+            const heartbeat = setInterval(() => {
+                if (res.writableEnded) {
+                    return;
+                }
+                res.write(': heartbeat\n\n');
+            }, SSE_HEARTBEAT_INTERVAL_MS);
+
             res.on('close', () => {
+                clearInterval(heartbeat);
                 sseClients.delete(sessionId);
                 auditLog(config, 'SSE_DISCONNECTED', { sessionId, ip: clientIP });
                 console.error(`[SSE] Client disconnected: ${sessionId}`);

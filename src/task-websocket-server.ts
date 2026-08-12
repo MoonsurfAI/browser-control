@@ -6,6 +6,7 @@
  */
 
 import { WebSocketServer, WebSocket } from 'ws';
+import { IncomingMessage } from 'http';
 import { randomUUID } from 'crypto';
 import { taskManager } from './task-manager.js';
 import { getConfig } from './config.js';
@@ -57,15 +58,53 @@ export function startTaskWebSocketServer(port: number): WebSocketServer {
     const config = getConfig();
     taskWss = new WebSocketServer({
         port,
-        host: config.wsHost,
+        host: config.tasks.wsHost,
+        verifyClient: (info, done) => {
+            if (!isTaskClientAuthorized(config, info.req)) {
+                console.error('[TaskWS] Rejected unauthenticated connection');
+                done(false, 401, 'Authentication required');
+                return;
+            }
+            done(true);
+        },
     });
 
     setupEventHandlers(taskWss);
     setupTaskManagerListeners();
 
-    console.error(`[TaskWS] Server listening on ${config.wsHost}:${port}`);
+    console.error(`[TaskWS] Server listening on ${config.tasks.wsHost}:${port}`);
+    if (config.auth.enabled) {
+        console.error('[TaskWS] Authentication: REQUIRED (Bearer token or ?token= parameter)');
+    } else if (config.tasks.wsHost !== 'localhost' && config.tasks.wsHost !== '127.0.0.1') {
+        console.error('[TaskWS] ⚠️  WARNING: task socket is reachable off-host with authentication disabled; any client can drive the browser');
+    }
 
     return taskWss;
+}
+
+/**
+ * Submitting a task is full browser control, so the task socket is gated by the
+ * same tokens as the HTTP API. Accepts the token from the Authorization header
+ * or a ?token= query parameter, since browser WebSocket clients cannot set headers.
+ */
+function isTaskClientAuthorized(config: ReturnType<typeof getConfig>, req: IncomingMessage): boolean {
+    if (!config.auth.enabled) {
+        return true;
+    }
+
+    const authHeader = req.headers['authorization'];
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+        if (config.auth.tokens.includes(authHeader.slice(7).trim())) {
+            return true;
+        }
+    }
+
+    const queryToken = new URL(req.url || '/', 'http://localhost').searchParams.get('token');
+    if (queryToken && config.auth.tokens.includes(queryToken)) {
+        return true;
+    }
+
+    return false;
 }
 
 function setupEventHandlers(wss: WebSocketServer): void {

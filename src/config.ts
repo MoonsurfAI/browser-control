@@ -58,6 +58,7 @@ export interface ServerConfig {
     // Task execution
     tasks: {
         enabled: boolean;
+        wsHost: string;
         wsPort: number;
         commandTimeout: number;
         maxQueueSize: number;
@@ -148,6 +149,13 @@ export function loadConfig(): ServerConfig {
         // Task execution
         tasks: {
             enabled: parseBoolean(process.env.TASKS_ENABLED, true),
+            // Client-facing, unlike the extension sockets (which are pinned to
+            // localhost by wsHost). Defaults to localhost so an existing
+            // deployment does not start accepting remote task submissions on
+            // upgrade; set TASKS_WS_HOST=0.0.0.0 to expose it, which is only
+            // safe with AUTH_ENABLED=true since the task socket is a full
+            // browser-control channel.
+            wsHost: process.env.TASKS_WS_HOST || 'localhost',
             wsPort: parseNumber(process.env.TASKS_WS_PORT, 3400),
             commandTimeout: parseNumber(process.env.TASKS_COMMAND_TIMEOUT, 60000),
             maxQueueSize: parseNumber(process.env.TASKS_MAX_QUEUE_SIZE, 100),
