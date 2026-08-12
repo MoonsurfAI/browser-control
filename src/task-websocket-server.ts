@@ -357,7 +357,30 @@ export function stopTaskWebSocketServer(): void {
  */
 export function getTaskWebSocketUrl(): string {
     const config = getConfig();
-    return `ws://${config.wsHost}:${config.tasks.wsPort}`;
+
+    // Explicit override wins. Deployments commonly expose the task socket on its
+    // own hostname (tunnel, reverse proxy) rather than the API host plus a port.
+    if (config.tasks.publicUrl) {
+        return config.tasks.publicUrl.replace(/\/$/, '');
+    }
+
+    // Otherwise derive from the API's public URL, which is by definition an
+    // address the client could reach. Deriving from wsHost instead would hand
+    // remote clients "localhost" and send them to their own machine.
+    if (config.publicUrl) {
+        try {
+            const url = new URL(config.publicUrl);
+            const scheme = url.protocol === 'https:' ? 'wss' : 'ws';
+            return `${scheme}://${url.hostname}:${config.tasks.wsPort}`;
+        } catch {
+            // Malformed PUBLIC_URL: fall through to the local default rather than
+            // advertising a broken endpoint.
+        }
+    }
+
+    const scheme = config.tls.enabled ? 'wss' : 'ws';
+    const host = config.tasks.wsHost === '0.0.0.0' ? 'localhost' : config.tasks.wsHost;
+    return `${scheme}://${host}:${config.tasks.wsPort}`;
 }
 
 /**

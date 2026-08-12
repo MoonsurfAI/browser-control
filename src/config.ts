@@ -60,6 +60,7 @@ export interface ServerConfig {
         enabled: boolean;
         wsHost: string;
         wsPort: number;
+        publicUrl?: string;
         commandTimeout: number;
         maxQueueSize: number;
     };
@@ -157,6 +158,10 @@ export function loadConfig(): ServerConfig {
             // browser-control channel.
             wsHost: process.env.TASKS_WS_HOST || 'localhost',
             wsPort: parseNumber(process.env.TASKS_WS_PORT, 3400),
+            // The address clients should dial for task updates. Needed when the
+            // task socket is reached on its own hostname rather than the API host
+            // plus a port, which is the usual shape behind a tunnel or proxy.
+            publicUrl: process.env.TASKS_PUBLIC_URL || undefined,
             commandTimeout: parseNumber(process.env.TASKS_COMMAND_TIMEOUT, 60000),
             maxQueueSize: parseNumber(process.env.TASKS_MAX_QUEUE_SIZE, 100),
         },
