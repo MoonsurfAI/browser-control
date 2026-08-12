@@ -8,14 +8,14 @@
 export const toolDefinitions = [
     {
         name: 'browser_instance',
-        description: 'Manage browser instances. Actions: list (show connected instances), new (launch browser), close (terminate instance), profiles (list Chrome profiles)',
+        description: 'Manage browser instances and profiles. Actions: list (show connected instances), new (launch browser), close (terminate instance), profiles (list managed and Chrome profiles), profile_create, profile_delete',
         inputSchema: {
             type: 'object' as const,
             properties: {
                 action: {
                     type: 'string',
-                    enum: ['list', 'new', 'close', 'profiles'],
-                    description: 'Action: list | new | close | profiles',
+                    enum: ['list', 'new', 'close', 'profiles', 'profile_create', 'profile_delete'],
+                    description: 'Action: list | new | close | profiles | profile_create | profile_delete',
                 },
                 instanceId: {
                     type: 'string',
@@ -36,7 +36,11 @@ export const toolDefinitions = [
                 },
                 profile: {
                     type: 'string',
-                    description: 'Chrome profile name (chrome mode only)',
+                    description: 'Profile name. chromium mode: managed profile (created if missing), defaults to "default". chrome mode: Chrome profile. Also the target of profile_create/profile_delete',
+                },
+                autostart: {
+                    type: 'boolean',
+                    description: 'Relaunch this profile on container start (profile_create only)',
                 },
                 extensions: {
                     type: 'array',
@@ -590,6 +594,8 @@ export const actionToToolMap: Record<string, Record<string, string>> = {
         new: 'browser_instance_new',
         close: 'browser_instance_close',
         profiles: 'browser_profile_list',
+        profile_create: 'browser_profile_create',
+        profile_delete: 'browser_profile_delete',
     },
     browser_tab: {
         list: 'browser_tab_list',

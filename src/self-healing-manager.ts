@@ -33,11 +33,14 @@ interface MCPResponse {
     error?: { code: number; message: string };
 }
 
-interface BrowserContext {
+export interface PageContext {
     url?: string;
     origin?: string;
     hostname?: string;
     title?: string;
+}
+
+interface BrowserContext extends PageContext {
     viewportDom?: unknown;
     viewportElements?: number;
     screenshot?: {
@@ -198,6 +201,35 @@ class SelfHealingManager {
         };
     }
 
+    /**
+     * Where the browser currently is. Shared with the task manager, which
+     * attaches it to failed commands: a profile that lost its session fails on
+     * whatever the site redirects to, and the URL is the only reliable signal
+     * of that - detecting a login wall by its markup is site-specific and wrong
+     * in both directions.
+     */
+    async collectPageContext(instanceId: string, timeout: number = 8000): Promise<PageContext> {
+        const pageInfo = await this.callTool(instanceId, 'browser_execute', {
+            expression: `(() => ({
+                url: location.href,
+                origin: location.origin,
+                hostname: location.hostname,
+                title: document.title
+            }))()`,
+        }, timeout);
+
+        if (!this.isRecord(pageInfo) || !this.isRecord(pageInfo.value)) {
+            return {};
+        }
+
+        return {
+            url: typeof pageInfo.value.url === 'string' ? pageInfo.value.url : undefined,
+            origin: typeof pageInfo.value.origin === 'string' ? pageInfo.value.origin : undefined,
+            hostname: typeof pageInfo.value.hostname === 'string' ? pageInfo.value.hostname : undefined,
+            title: typeof pageInfo.value.title === 'string' ? pageInfo.value.title : undefined,
+        };
+    }
+
     private async collectBrowserContext(instanceId: string): Promise<BrowserContext> {
         const config = getConfig();
         const context: BrowserContext = {
@@ -205,21 +237,7 @@ class SelfHealingManager {
         };
 
         try {
-            const pageInfo = await this.callTool(instanceId, 'browser_execute', {
-                expression: `(() => ({
-                    url: location.href,
-                    origin: location.origin,
-                    hostname: location.hostname,
-                    title: document.title
-                }))()`,
-            }, 8000);
-
-            if (this.isRecord(pageInfo) && this.isRecord(pageInfo.value)) {
-                context.url = typeof pageInfo.value.url === 'string' ? pageInfo.value.url : undefined;
-                context.origin = typeof pageInfo.value.origin === 'string' ? pageInfo.value.origin : undefined;
-                context.hostname = typeof pageInfo.value.hostname === 'string' ? pageInfo.value.hostname : undefined;
-                context.title = typeof pageInfo.value.title === 'string' ? pageInfo.value.title : undefined;
-            }
+            Object.assign(context, await this.collectPageContext(instanceId));
         } catch (error) {
             context.collectionErrors.push(`page info: ${this.errorMessage(error)}`);
         }

@@ -9,11 +9,51 @@ export interface BrowserInstance {
     connectedAt: number;
     lastActivity: number;
     lastPong: number;
+    /**
+     * Managed profile the extension reports at registration, read from the
+     * moonsurf-profile.json marker in its own staged copy. Undefined for
+     * chrome/testing browsers, and for extension builds older than 2.1.0.
+     */
+    profileName?: string;
 }
 
 export interface RegistrationRequest {
     userAgent: string;
     windowId: number;
+    profileName?: string;
+}
+
+/**
+ * Error carrying a stable machine-readable code (PROFILE_RUNNING,
+ * MAX_INSTANCES_REACHED, ...). The MCP/REST handlers surface `code` verbatim so
+ * callers can branch on it instead of matching on message text.
+ */
+export class CodedError extends Error {
+    readonly code: string;
+
+    constructor(code: string, message: string) {
+        super(message);
+        this.name = 'CodedError';
+        this.code = code;
+    }
+}
+
+/**
+ * A managed chromium profile: a named, persistent user-data-dir under
+ * ~/.moonsurf/profiles/<name>/. Persisted as profiles/<name>/profile.json.
+ */
+export interface ManagedProfile {
+    name: string;
+    createdAt: number;
+    autostart: boolean;
+}
+
+/** A managed profile plus live state, as returned by the `profiles` action. */
+export interface ManagedProfileStatus extends ManagedProfile {
+    type: 'managed';
+    running: boolean;
+    instanceId?: string;
+    userDataDir: string;
 }
 
 export interface RegistrationResponse {
@@ -146,6 +186,27 @@ export interface HealingSummary {
     lastStatus?: HealingEventStatus;
 }
 
+/**
+ * A command failure plus where the browser was when it happened.
+ *
+ * There is deliberately no login-wall detector: recognising one is site-specific
+ * and fails in both directions. The actionable fact is the page the browser was
+ * sitting on, so a failure on a profile whose session expired reads as
+ * `url: .../login` instead of a generic timeout.
+ */
+export interface CommandError {
+    code: string;
+    message: string;
+    context?: {
+        url?: string;
+        title?: string;
+    };
+}
+
+export interface TaskError extends CommandError {
+    commandId?: string;
+}
+
 export interface TaskCommand {
     id: string;
     tool_name: string;
@@ -155,16 +216,19 @@ export interface TaskCommand {
     startedAt?: number;
     completedAt?: number;
     result?: unknown;
-    error?: {
-        code: string;
-        message: string;
-    };
+    error?: CommandError;
     healedBy?: string[];
 }
 
 export interface Task {
     id: string;
     instanceId: string;
+    /**
+     * Managed profile the task was routed to, resolved at submit time. Absent
+     * for instances that report no profile (chrome/testing browsers, or an
+     * extension build older than 2.1.0).
+     */
+    profile?: string;
     name: string;
     intention: string;
     commands: TaskCommand[];
@@ -173,11 +237,7 @@ export interface Task {
     createdAt: number;
     startedAt?: number;
     completedAt?: number;
-    error?: {
-        code: string;
-        message: string;
-        commandId?: string;
-    };
+    error?: TaskError;
     metadata?: Record<string, unknown>;
     selfHealing?: {
         enabled: boolean;
@@ -194,6 +254,12 @@ export interface TaskSubmitMessage {
     task_name: string;
     task_intention: string;
     instanceId?: string;
+    /**
+     * Managed profile to run against, used when no instanceId is given. Lets a
+     * caller address a browser by a name it chose instead of an instanceId that
+     * changes on every extension re-registration.
+     */
+    profile?: string;
     commands: TaskCommandInput[];
     self_healing?: SelfHealingOptions;
     metadata?: Record<string, unknown>;
@@ -204,7 +270,12 @@ export interface TaskSubmitResponseMessage {
     taskId: string;
     status: 'accepted' | 'rejected';
     error?: string;
+    /** Machine-readable reason for a rejection (PROFILE_UNKNOWN, MAX_INSTANCES_REACHED, ...). */
+    errorCode?: string;
     queuePosition?: number;
+    /** Instance the task was routed to, which auto-launch may have just started. */
+    instanceId?: string;
+    profile?: string;
 }
 
 export interface TaskProgressMessage {
@@ -218,10 +289,7 @@ export interface TaskProgressMessage {
     tool_name: string;
     intention: string;
     result?: unknown;
-    error?: {
-        code: string;
-        message: string;
-    };
+    error?: CommandError;
     healingSummary?: HealingSummary;
 }
 
@@ -241,19 +309,12 @@ export interface TaskCompleteMessage {
         duration: number;
         healingSummary?: HealingSummary;
     };
-    error?: {
-        code: string;
-        message: string;
-        commandId?: string;
-    };
+    error?: TaskError;
     results: Array<{
         commandId: string;
         status: CommandStatus;
         result?: unknown;
-        error?: {
-            code: string;
-            message: string;
-        };
+        error?: CommandError;
         healedBy?: string[];
     }>;
 }
@@ -271,6 +332,7 @@ export interface TaskListResponseMessage {
         name: string;
         status: TaskStatus;
         instanceId: string;
+        profile?: string;
         currentCommandIndex: number;
         totalCommands: number;
         createdAt: number;

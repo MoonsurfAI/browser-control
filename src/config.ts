@@ -47,6 +47,7 @@ export interface ServerConfig {
     browser: {
         headlessDefault: boolean;
         defaultMode: 'chrome' | 'testing' | 'chromium';
+        maxInstances: number;
     };
 
     // Logging
@@ -63,6 +64,7 @@ export interface ServerConfig {
         publicUrl?: string;
         commandTimeout: number;
         maxQueueSize: number;
+        autoLaunchProfile: boolean;
     };
 
     // AI self-healing for task execution
@@ -139,6 +141,12 @@ export function loadConfig(): ServerConfig {
         browser: {
             headlessDefault: parseBoolean(process.env.HEADLESS_DEFAULT, isRemote),
             defaultMode: (process.env.BROWSER_DEFAULT_MODE as 'chrome' | 'testing' | 'chromium') || 'chromium',
+            // Ceiling on concurrently running browsers, counted across every
+            // instance the server knows about. Measured ~1.2 GB RSS each
+            // against the container's MEM_LIMIT=6G / CPU_LIMIT=3. Clamped to at
+            // least 1 so a typo'd MAX_BROWSER_INSTANCES=0 cannot make every
+            // launch fail with MAX_INSTANCES_REACHED.
+            maxInstances: Math.max(1, parseNumber(process.env.MAX_BROWSER_INSTANCES, 3)),
         },
 
         // Logging
@@ -164,6 +172,12 @@ export function loadConfig(): ServerConfig {
             publicUrl: process.env.TASKS_PUBLIC_URL || undefined,
             commandTimeout: parseNumber(process.env.TASKS_COMMAND_TIMEOUT, 60000),
             maxQueueSize: parseNumber(process.env.TASKS_MAX_QUEUE_SIZE, 100),
+            // A task addressed to a profile with no running browser starts one
+            // instead of failing. Without this a container restart silently
+            // breaks every scheduled submission until someone calls
+            // browser_instance new; the cost is that such a submission blocks
+            // ~10-20s while Chromium boots.
+            autoLaunchProfile: parseBoolean(process.env.TASKS_AUTO_LAUNCH_PROFILE, true),
         },
 
         // AI self-healing
@@ -255,7 +269,8 @@ export function printConfigSummary(config: ServerConfig): void {
     console.error(`[Config]   CORS: ${config.cors.enabled ? 'ENABLED' : 'disabled'}`);
     console.error(`[Config]   Rate Limit: ${config.rateLimit.enabled ? 'ENABLED' : 'disabled'} (max: ${config.rateLimit.maxCallsPerMinute}/min)`);
     console.error(`[Config]   Headless Default: ${config.browser.headlessDefault}`);
-    console.error(`[Config]   Tasks: ${config.tasks.enabled ? 'ENABLED' : 'disabled'} (port: ${config.tasks.wsPort}, timeout: ${config.tasks.commandTimeout}ms)`);
+    console.error(`[Config]   Max Browser Instances: ${config.browser.maxInstances}`);
+    console.error(`[Config]   Tasks: ${config.tasks.enabled ? 'ENABLED' : 'disabled'} (port: ${config.tasks.wsPort}, timeout: ${config.tasks.commandTimeout}ms, auto-launch profile: ${config.tasks.autoLaunchProfile})`);
     console.error(`[Config]   Self-Healing: ${config.selfHealing.enabled ? 'ENABLED' : 'disabled'} (model: ${config.selfHealing.openRouterModel}, attempts: ${config.selfHealing.maxAttempts})`);
 
     const validation = validateConfig(config);

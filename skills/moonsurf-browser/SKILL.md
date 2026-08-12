@@ -81,6 +81,37 @@ Manage browser instances.
 | `new` | Launch new browser | `mode`: `chrome` \| `testing` \| `chromium`, `headless`: boolean, `profile`: string |
 | `close` | Close instance | `instanceId`: string |
 | `profiles` | List available profiles | `mode`: `chrome` \| `chromium` |
+| `profile_create` | Create a managed profile | `profile`: string |
+| `profile_delete` | Delete a managed profile | `profile`: string |
+
+#### Managed profiles
+
+In `chromium` mode, `profile` names a **managed profile**: a persistent, isolated
+browser identity with its own cookies, logins and downloads. Several can run at
+once, and tasks addressed to different profiles execute in parallel — tasks on the
+*same* profile queue and run one at a time.
+
+```
+browser_instance   action: new       profile: research-a
+browser_instance   action: profiles
+```
+
+Pass `profile` on a task submission to route it:
+
+```json
+{ "task_name": "...", "profile": "research-a", "commands": [ ... ] }
+```
+
+Three things to know before using them:
+
+- **Launching does not create.** An unknown name is an error listing what exists;
+  use `profile_create` deliberately. This is so a typo cannot silently hand you a
+  browser that looks fine but is logged into nothing.
+- **New profiles are empty.** Nothing is copied between profiles, so a profile is
+  useless until someone logs it in by hand. Expect to hit login walls otherwise —
+  a failed command reports the page URL it landed on, which is the tell.
+- **Omitting `profile` targets `default`**, not "whichever browser is handy", so
+  existing automation keeps its behaviour when other profiles are running.
 
 ### browser_navigate
 Navigation and waiting.

@@ -4,6 +4,7 @@ import { startHttpServer } from './http-server.js';
 import { getConfig } from './config.js';
 import { installSkill, uninstallSkill, showSkillStatus } from './skill-installer.js';
 import { startTaskWebSocketServer } from './task-websocket-server.js';
+import { profileProvisioner } from './profile-provisioner.js';
 
 function showHelp(): void {
     console.error(`
@@ -25,6 +26,11 @@ Environment Variables:
   REMOTE_MODE             Enable remote mode with 0.0.0.0 binding
   BROWSER_DEFAULT_MODE    Default browser: chromium | chrome | testing
   HEADLESS_DEFAULT        Run browsers in headless mode
+  MAX_BROWSER_INSTANCES   Ceiling on concurrently running browsers (default: 3)
+  MOONSURF_AUTOSTART_PROFILES
+                          Comma-separated managed profiles to launch at startup
+  TASKS_AUTO_LAUNCH_PROFILE
+                          Start a profile's browser on task submit (default: true)
   AUTH_ENABLED            Enable token authentication
   AUTH_TOKENS             Comma-separated list of valid tokens
   LOG_LEVEL               Logging level: debug | info | warn | error
@@ -98,6 +104,14 @@ async function main(): Promise<void> {
         startTaskWebSocketServer(config.tasks.wsPort);
         console.error(`[Server] Task WebSocket: ws://localhost:${config.tasks.wsPort}`);
     }
+
+    // Deliberately not awaited: provisioning launches browsers, which takes
+    // tens of seconds, and each one registers over the HTTP port started above.
+    // A registration that arrives before the server is listening fails and then
+    // waits on the extension's 30s retry alarm.
+    void profileProvisioner.start().catch((error) => {
+        console.error('[Provisioner] Startup provisioning failed:', error);
+    });
 }
 
 main().catch((error) => {

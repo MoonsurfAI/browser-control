@@ -1,6 +1,21 @@
 import type { WebSocket } from 'ws';
 import type { BrowserInstance, RegistrationRequest, PendingCall, ToolCallMessage, ExtensionMessage } from './types.js';
 import { config } from './types.js';
+import { DEFAULT_PROFILE_NAME } from './profile-manager.js';
+
+/**
+ * The marker file is written by this server, but /register is reachable by
+ * anything on loopback, so the reported name is treated as untrusted input:
+ * anything that is not a plausible profile name is dropped rather than stored
+ * and later used to route tasks.
+ */
+function normalizeProfileName(value: unknown): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(trimmed) ? trimmed : undefined;
+}
 
 class InstanceManager {
     private instances = new Map<string, BrowserInstance>();
@@ -38,12 +53,13 @@ class InstanceManager {
             connectedAt: Date.now(),
             lastActivity: Date.now(),
             lastPong: Date.now(),
+            profileName: normalizeProfileName(request.profileName),
         };
 
         this.instances.set(instanceId, instance);
         this.portToInstance.set(port, instanceId);
 
-        console.log(`[InstanceManager] Registered instance ${instanceId} on port ${port}`);
+        console.log(`[InstanceManager] Registered instance ${instanceId} on port ${port}${instance.profileName ? ` (profile ${instance.profileName})` : ''}`);
         return instance;
     }
 
@@ -163,13 +179,34 @@ class InstanceManager {
         return instanceId ? this.instances.get(instanceId) : undefined;
     }
 
+    /**
+     * The instance untargeted callers get: anything that omits both instanceId
+     * and profile (the REST tools, task submission, the MCP fallback).
+     *
+     * Prefers the `default` profile rather than simply taking the first alive
+     * entry. Insertion order is registration order, and a browser that
+     * re-registers - MV3 suspends the extension's service worker routinely -
+     * moves to the back of the map permanently. With more than one profile
+     * running that would silently hand untargeted traffic to another profile,
+     * which is a different logged-in account: wrong-account results, no error.
+     */
     getFirstConnectedInstance(): BrowserInstance | undefined {
+        let fallback: BrowserInstance | undefined;
+
         for (const instance of this.instances.values()) {
-            if (this.isAlive(instance)) {
+            if (!this.isAlive(instance)) {
+                continue;
+            }
+            if (instance.profileName === DEFAULT_PROFILE_NAME) {
                 return instance;
             }
+            fallback ??= instance;
         }
-        return undefined;
+
+        // No identified default: either a single unmanaged browser (the
+        // pre-migration shape) or identity not yet reported. First alive is
+        // then the only sensible answer and matches historical behaviour.
+        return fallback;
     }
 
     getAllInstances(): BrowserInstance[] {
@@ -180,6 +217,16 @@ class InstanceManager {
         return Array.from(this.instances.values()).filter(
             inst => this.isAlive(inst)
         );
+    }
+
+    /**
+     * Connected instances that reported this managed profile at registration.
+     * Survives the re-registration churn that makes launcher-side bookkeeping
+     * go stale (every service-worker restart mints a new instanceId), so this
+     * is what identifies a profile's browser after an MCP server restart.
+     */
+    getInstancesByProfile(profileName: string): BrowserInstance[] {
+        return this.getConnectedInstances().filter(inst => inst.profileName === profileName);
     }
 
     async callTool(

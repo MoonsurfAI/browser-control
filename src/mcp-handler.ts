@@ -14,7 +14,10 @@ import {
 } from './tool-definitions.js';
 import { browserLauncher } from './browser-launcher.js';
 import { downloadWatcher } from './download-watcher.js';
-import type { DownloadState } from './types.js';
+import { profileManager } from './profile-manager.js';
+import { taskManager } from './task-manager.js';
+import { CodedError } from './types.js';
+import type { DownloadState, ManagedProfileStatus } from './types.js';
 
 interface MCPRequest {
     jsonrpc: '2.0';
@@ -111,7 +114,7 @@ export async function executeToolREST(
         return {
             success: false,
             error: {
-                code: 'TOOL_ERROR',
+                code: error instanceof CodedError ? error.code : 'TOOL_ERROR',
                 message: error instanceof Error ? error.message : String(error),
             },
         };
@@ -227,7 +230,7 @@ async function handleToolCall(
                     type: 'text',
                     text: JSON.stringify({
                         error: {
-                            code: 'TOOL_ERROR',
+                            code: error instanceof CodedError ? error.code : 'TOOL_ERROR',
                             message: error instanceof Error ? error.message : String(error),
                         },
                     }),
@@ -260,6 +263,12 @@ async function executeOriginalTool(
 
         case 'browser_profile_list':
             return handleProfileList(id);
+
+        case 'browser_profile_create':
+            return handleProfileCreate(id, args);
+
+        case 'browser_profile_delete':
+            return handleProfileDelete(id, args);
 
         case 'browser_download_list':
             return handleDownloadList(id, args);
@@ -321,13 +330,28 @@ function handleInstanceList(id: string | number): MCPResponse {
                 text: JSON.stringify({
                     instances: instances.map(inst => {
                         const launchInfo = browserLauncher.getInstanceInfo(inst.id);
+                        // The extension reports its own profile from the marker
+                        // staged into its copy, which is the only identity that
+                        // outlives a re-registration; launcher bookkeeping is
+                        // the fallback for chrome mode and for extension builds
+                        // that predate the marker.
+                        const profileName = inst.profileName ?? launchInfo?.profile;
                         return {
                             id: inst.id,
                             browserType: launchInfo?.browserType || 'Unknown',
-                            profile: launchInfo?.profile || '(temporary)',
+                            // '(unknown)' means nobody could name this browser -
+                            // typically an extension too old to report identity.
+                            profile: profileName || (launchInfo ? '(temporary)' : '(unknown)'),
+                            profileName,
+                            profileType: launchInfo?.profileType ?? (inst.profileName ? 'managed' : undefined),
                             port: inst.port,
                             userAgent: inst.userAgent,
                             windowId: inst.windowId,
+                            // What a least-loaded profile selector needs.
+                            queueDepth: taskManager.getQueueDepth(inst.id),
+                            // Per profile since Phase 5, so a caller retrieving
+                            // a file knows which directory to look in.
+                            downloadDirectory: browserLauncher.getDownloadDirectory(inst.id),
                             connectedAt: inst.connectedAt,
                             lastActivity: inst.lastActivity,
                         };
@@ -388,8 +412,10 @@ async function handleInstanceNew(
     const response: Record<string, unknown> = {
         instanceId: result.id,
         browserType: result.browserType,
-        profile: result.profile || (result.browserType === 'Chromium' ? '(persistent)' : '(temporary)'),
-        downloadDirectory: browserLauncher.getDownloadDirectory(),
+        profile: result.profile || '(temporary)',
+        profileType: result.profileType,
+        userDataDir: result.userDataDir,
+        downloadDirectory: result.downloadDirectory,
         extensionAutoLoaded: autoLoaded,
         message: autoLoaded
             ? 'Browser launched with extension auto-loaded.'
@@ -443,7 +469,25 @@ async function handleInstanceClose(
 }
 
 function handleProfileList(id: string | number): MCPResponse {
-    const profiles = browserLauncher.listProfiles();
+    const managed: ManagedProfileStatus[] = profileManager.listManagedProfiles().map(profile => {
+        const instanceId = browserLauncher.getManagedProfileInstanceId(profile.name);
+        return {
+            ...profile,
+            type: 'managed',
+            running: instanceId !== null,
+            ...(instanceId ? { instanceId } : {}),
+            userDataDir: profileManager.getUserDataDir(profile.name),
+        };
+    });
+
+    // Chrome's Local State profiles keep their original shape (name +
+    // directory) so desktop callers that read `directory` still work. In the
+    // container this list is always empty - there is no ~/.config/google-chrome.
+    const chrome = browserLauncher.listProfiles().map(p => ({
+        name: p.name,
+        directory: p.directory,
+        type: 'chrome' as const,
+    }));
 
     return {
         jsonrpc: '2.0',
@@ -452,10 +496,85 @@ function handleProfileList(id: string | number): MCPResponse {
             content: [{
                 type: 'text',
                 text: JSON.stringify({
-                    profiles: profiles.map(p => ({
-                        directory: p.directory,
-                        name: p.name,
-                    })),
+                    profiles: [...managed, ...chrome],
+                }, null, 2),
+            }],
+        },
+    };
+}
+
+function handleProfileCreate(
+    id: string | number,
+    args: Record<string, unknown>
+): MCPResponse {
+    const name = args.profile as string | undefined;
+    if (!name) {
+        return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'Missing profile name' },
+        };
+    }
+
+    const profile = profileManager.createProfile(name, {
+        autostart: args.autostart as boolean | undefined,
+    });
+
+    return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+            content: [{
+                type: 'text',
+                text: JSON.stringify({
+                    profile: {
+                        ...profile,
+                        type: 'managed',
+                        running: false,
+                        userDataDir: profileManager.getUserDataDir(profile.name),
+                    },
+                    message: `Profile "${profile.name}" created. It is empty - log in once through the browser to establish its session.`,
+                }, null, 2),
+            }],
+        },
+    };
+}
+
+function handleProfileDelete(
+    id: string | number,
+    args: Record<string, unknown>
+): MCPResponse {
+    const name = args.profile as string | undefined;
+    if (!name) {
+        return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'Missing profile name' },
+        };
+    }
+
+    // The launcher knows about browsers it spawned; profileManager additionally
+    // refuses when a SingletonLock is held by a process it did not spawn.
+    const instanceId = browserLauncher.getManagedProfileInstanceId(name);
+    if (instanceId) {
+        throw new CodedError(
+            'PROFILE_RUNNING',
+            `Profile "${name}" is running as instance ${instanceId}. Close it before deleting.`
+        );
+    }
+
+    profileManager.deleteProfile(name);
+
+    return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+            content: [{
+                type: 'text',
+                text: JSON.stringify({
+                    success: true,
+                    profile: name,
+                    message: `Profile "${name}" deleted`,
                 }, null, 2),
             }],
         },
@@ -504,7 +623,7 @@ function handleDownloadList(
                 type: 'text',
                 text: JSON.stringify({
                     downloads,
-                    downloadDirectory: browserLauncher.getDownloadDirectory(),
+                    downloadDirectory: browserLauncher.getDownloadDirectory(targetInstanceId),
                     count: downloads.length,
                 }, null, 2),
             }],

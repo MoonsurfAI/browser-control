@@ -292,6 +292,43 @@ POST /tasks/:id/cancel
 { "action": "list" }
 ```
 
+#### Managed Profiles (chromium mode)
+
+A managed profile is a persistent, isolated browser identity — its own cookies,
+logins and download directory. Profiles run concurrently; tasks routed to
+different profiles execute in parallel, tasks on one profile queue.
+
+```json
+{ "action": "profiles" }
+{ "action": "profile_create", "profile": "research-a" }
+{ "action": "profile_delete", "profile": "research-a" }
+{ "action": "new", "mode": "chromium", "profile": "research-a" }
+```
+
+Route a task to a profile with a top-level `profile` field:
+
+```json
+{
+  "task_name": "Competitor lookup",
+  "task_intention": "...",
+  "profile": "research-a",
+  "commands": [ ... ]
+}
+```
+
+Behaviour worth knowing:
+
+- `new` on a name that does not exist fails with `PROFILE_NOT_FOUND` and lists the
+  available profiles; it does not create one. Creation is always explicit.
+- `profile_create` makes an **empty** profile. Nothing is cloned from another
+  profile, so it has no logins until a human signs it in.
+- `profile_delete` refuses the `default` profile (`PROFILE_PROTECTED`) and refuses
+  any profile with a running browser (`PROFILE_RUNNING`).
+- Requests that omit `profile` resolve to `default`.
+- A failed command carries `error.context.url` and `error.context.title` — the page
+  the browser was on. A profile whose session expired fails on whatever the site
+  redirects to, so the URL is what tells you to sign that profile back in.
+
 #### Launch Browser
 ```json
 {

@@ -7,6 +7,9 @@ import https from 'https';
 import AdmZip from 'adm-zip';
 import { instanceManager } from './instance-manager.js';
 import { downloadWatcher, getSystemDownloadDir } from './download-watcher.js';
+import { profileManager, DEFAULT_PROFILE_NAME } from './profile-manager.js';
+import { getConfig } from './config.js';
+import { CodedError } from './types.js';
 import type { BrowserInstance } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -14,7 +17,18 @@ const __dirname = dirname(__filename);
 
 const EXTENSION_CDN_URL = 'https://moonsurf.sgp1.cdn.digitaloceanspaces.com/chrome-extension-releases/moonsurf-browser-control-latest.zip';
 
+/**
+ * Grace period before a newly connected instance that reports no profile name
+ * is adopted as the browser we just launched. An extension build older than
+ * 2.1.0 has no marker to report, so it must still be adoptable - but a browser
+ * that does report one should win the race, otherwise an unrelated reconnect
+ * during our launch window gets bound to this profile.
+ */
+const UNMARKED_ADOPTION_DELAY_MS = 3000;
+
 type BrowserMode = 'chrome' | 'testing' | 'chromium';
+
+type ProfileType = 'chrome' | 'managed';
 
 interface LaunchOptions {
     url?: string;
@@ -36,8 +50,24 @@ interface LaunchedInstance {
     port: number;
     process: ChildProcess;
     userDataDir: string;
+    downloadDir: string;
     browserType: BrowserType;
     profile?: string;
+    profileType?: ProfileType;
+    /** Set by close() so the exit handler can tell a deliberate close from a crash. */
+    closing?: boolean;
+}
+
+/**
+ * Emitted when a launched browser's process exits. The provisioner relaunches
+ * autostart profiles from this, which is why `intentional` matters: a browser
+ * closed on purpose must stay closed.
+ */
+export interface InstanceExitEvent {
+    instanceId: string;
+    profile?: string;
+    profileType?: ProfileType;
+    intentional: boolean;
 }
 
 // Launch result can be either a successful launch or a profile selection request
@@ -48,6 +78,9 @@ interface LaunchSuccess {
     warning?: string;
     browserType: BrowserType;
     profile?: string;
+    profileType?: ProfileType;
+    userDataDir: string;
+    downloadDirectory: string;
 }
 
 interface ProfileSelectionRequired {
@@ -58,11 +91,66 @@ interface ProfileSelectionRequired {
 
 type LaunchResult = LaunchSuccess | ProfileSelectionRequired;
 
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * `not-found` is the useful one: it is positive proof that no process is using
+ * the directory, which is what makes clearing a leftover SingletonLock safe.
+ * `failed` (no pkill on the box) must never be read as "nothing is running".
+ */
+export type KillOutcome = 'killed' | 'not-found' | 'failed';
+
+/**
+ * SIGTERM every Chromium running against `dir` - or, without `exact`, against
+ * anything below it.
+ *
+ * This is the only handle on a browser that outlived the server process:
+ * supervisord restarts moonsurf-mcp independently of the Chromium children it
+ * spawned, and those orphans keep holding their profile's SingletonLock, so a
+ * relaunch would fail with PROFILE_RUNNING until they are gone.
+ */
+export async function killChromiumByUserDataDir(
+    dir: string,
+    options: { exact?: boolean } = {}
+): Promise<KillOutcome> {
+    // pkill -f matches an ERE against the whole command line. The trailing
+    // boundary keeps --user-data-dir=<...>/research-a from also matching
+    // --user-data-dir=<...>/research-a-2.
+    const pattern = `--user-data-dir=${escapeRegExp(dir)}${options.exact ? '( |$)' : ''}`;
+
+    return new Promise<KillOutcome>((resolve) => {
+        // The `--` is load-bearing: the pattern itself starts with `--`, so
+        // without it pkill's option parser rejects the whole invocation with
+        // exit 2 and nothing is ever killed.
+        const child = spawn('pkill', ['-f', '--', pattern], { stdio: 'ignore' });
+        child.on('error', (error) => {
+            console.error('[BrowserLauncher] pkill unavailable; cannot terminate unowned browsers:', error);
+            resolve('failed');
+        });
+        // pkill exits 0 when it signalled something, 1 when nothing matched,
+        // 2 on a usage error and 3 on a fatal one.
+        child.on('exit', (code) => {
+            if (code === 0) {
+                resolve('killed');
+            } else if (code === 1) {
+                resolve('not-found');
+            } else {
+                console.error(`[BrowserLauncher] pkill failed (exit ${code}) for pattern ${pattern}`);
+                resolve('failed');
+            }
+        });
+    });
+}
+
 class BrowserLauncher {
     private instances = new Map<string, LaunchedInstance>();
     private extensionPath: string;
     private extensionReady: boolean = false;
     private useLocalExtension: boolean = false;
+    private launchQueue: Promise<void> = Promise.resolve();
+    private exitListeners: Array<(event: InstanceExitEvent) => void> = [];
 
     constructor() {
         // Use EXTENSION_PATH env var for local development, otherwise download to ~/.moonsurf/extension
@@ -300,10 +388,6 @@ class BrowserLauncher {
         return null;
     }
 
-    private getChromiumUserDataDir(): string {
-        return join(homedir(), '.moonsurf');
-    }
-
     private getChromeUserDataDir(): string {
         const platform = process.platform;
         const home = homedir();
@@ -408,10 +492,26 @@ class BrowserLauncher {
         }
     }
 
+    /**
+     * Launches are serialized: the instance discovery below is a before/after
+     * diff of connected instances, so two concurrent launches would each be
+     * able to adopt the other's browser. The extension-reported profile name
+     * removes the ambiguity for good; until then this mutex is what makes
+     * parallel launch requests safe.
+     */
     async launch(options: LaunchOptions = {}): Promise<LaunchResult> {
+        const result = this.launchQueue.then(
+            () => this.launchInternal(options),
+            () => this.launchInternal(options),
+        );
+        this.launchQueue = result.then(() => undefined, () => undefined);
+        return result;
+    }
+
+    private async launchInternal(options: LaunchOptions = {}): Promise<LaunchResult> {
         // Validate options
-        if (options.profile && options.mode && options.mode !== 'chrome') {
-            throw new Error('Profile option is only valid with chrome mode.');
+        if (options.profile && options.mode === 'testing') {
+            throw new Error('Profile option is not valid with testing mode.');
         }
         if (options.headless && options.mode !== 'chromium') {
             throw new Error('Headless option is only valid with chromium mode.');
@@ -420,12 +520,17 @@ class BrowserLauncher {
             throw new Error('Extensions option is only valid with testing or chromium mode.');
         }
 
+        this.enforceInstanceCap();
+
         // Determine effective mode
         let mode: BrowserMode = options.mode || 'chrome';
 
-        // If profile specified, force chrome mode
-        if (options.profile) {
-            mode = 'chrome';
+        // A profile without an explicit mode means a Chrome profile when the
+        // host Chrome actually has one by that name (desktop back-compat);
+        // otherwise it is a managed chromium profile. In the container
+        // listProfiles() is always empty, so it always resolves to managed.
+        if (options.profile && !options.mode) {
+            mode = this.resolveProfile(options.profile) ? 'chrome' : 'chromium';
         }
 
         // If no mode specified and no profile, check available profiles for chrome mode
@@ -447,6 +552,7 @@ class BrowserLauncher {
         let browserType: BrowserType;
         let userDataDir: string;
         let resolvedProfile: ProfileInfo | undefined;
+        let managedProfile: string | undefined;
         let warning: string | undefined;
         let autoLoadExtension = false;
 
@@ -500,21 +606,61 @@ class BrowserLauncher {
             }
 
             case 'chromium': {
-                // Use Chromium with persistent profile
+                // Use Chromium with a named, persistent managed profile
                 const chromiumPath = this.findChromium();
                 if (!chromiumPath) {
                     throw new Error('Chromium not found. Please install Chromium.');
                 }
                 chromePath = chromiumPath;
                 browserType = 'Chromium';
-                userDataDir = this.getChromiumUserDataDir();
+
+                managedProfile = options.profile || DEFAULT_PROFILE_NAME;
+                profileManager.validateName(managedProfile);
+
+                // Fail fast instead of spending 30s waiting for an extension
+                // that will never connect: Chromium refuses to start a second
+                // process on a user-data-dir it already owns. The
+                // extension-reported side of this check also catches browsers
+                // this server did not spawn - orphans that outlived an
+                // moonsurf-mcp restart and reconnected.
+                const runningId = this.getManagedProfileInstanceId(managedProfile);
+                if (runningId) {
+                    throw new CodedError(
+                        'PROFILE_RUNNING',
+                        `Profile "${managedProfile}" is already running as instance ${runningId}. Close it first or target another profile.`
+                    );
+                }
+
+                // Launching does not create. A profile is only useful after a
+                // human logs it into its own SellerSprite account over VNC, so
+                // silently conjuring one on a typo'd name yields a browser that
+                // looks fine and can never do the work - and, on desktop, turns
+                // a mistyped Chrome profile into an empty Chromium profile where
+                // it used to error. Creation stays explicit via profile_create.
+                if (!profileManager.exists(managedProfile)) {
+                    const available = profileManager.listManagedProfiles().map(p => p.name);
+                    throw new CodedError(
+                        'PROFILE_NOT_FOUND',
+                        `Profile "${managedProfile}" does not exist. Available: ${available.join(', ') || '(none)'}. Create it with browser_instance action:profile_create.`
+                    );
+                }
+                // Never ~/.moonsurf itself: that directory also holds
+                // extension/ and staged-extensions/, and reusing it as a
+                // user-data-dir is what capped the container at two browsers.
+                userDataDir = profileManager.prepareForLaunch(managedProfile);
                 autoLoadExtension = true;
                 break;
             }
         }
 
-        // Use system download directory
-        const downloadDir = getSystemDownloadDir();
+        // A managed profile downloads into its own subdirectory (except
+        // `default`, which stays on the shared root - see getDownloadDir).
+        // downloadWatcher keys one watcher per instance but watches whatever
+        // directory it is given, so pointing several instances at one directory
+        // makes every watcher report every other browser's files as its own.
+        const downloadDir = managedProfile
+            ? profileManager.getDownloadDir(managedProfile)
+            : getSystemDownloadDir();
 
         // Capture existing instance IDs before launch
         const existingInstanceIds = new Set(
@@ -536,13 +682,37 @@ class BrowserLauncher {
             // Ensure extension is downloaded and ready
             await this.ensureExtension();
 
+            // Managed profiles load their own stamped copy so the extension can
+            // report which profile it belongs to at registration. Staging has
+            // to happen here rather than in prepareForLaunch: the canonical
+            // extension may still be downloading at that point.
+            let moonsurfExtensionPath = this.extensionPath;
+            if (managedProfile) {
+                try {
+                    moonsurfExtensionPath = profileManager.stageExtension(managedProfile, this.extensionPath);
+                } catch (error) {
+                    // Identity goes dormant (the instance registers without a
+                    // profileName) instead of the launch failing outright.
+                    console.error(`[BrowserLauncher] Could not stage extension for profile "${managedProfile}", falling back to the shared copy:`, error);
+                }
+            }
+
             const additionalExtensions = (options.extensions || []).filter(ext => existsSync(ext));
-            const allExtensions = [this.extensionPath, ...additionalExtensions];
+            // External extensions the container sanitized once at start. They
+            // are profile-independent, so every managed profile loads the same
+            // shared copies. Moonsurf's own extension stays first in the list:
+            // --load-extension is all-or-nothing, and a rejected entry takes
+            // the control extension down with it.
+            const externalExtensions = managedProfile ? this.getStagedExternalExtensions() : [];
+            const allExtensions = [moonsurfExtensionPath, ...additionalExtensions, ...externalExtensions];
             args.push(`--load-extension=${allExtensions.join(',')}`);
             args.push(`--disable-extensions-except=${allExtensions.join(',')}`);
 
             if (additionalExtensions.length > 0) {
                 console.error(`[BrowserLauncher] Loading ${additionalExtensions.length} additional extension(s)`);
+            }
+            if (externalExtensions.length > 0) {
+                console.error(`[BrowserLauncher] Loading ${externalExtensions.length} staged external extension(s)`);
             }
         }
 
@@ -561,9 +731,21 @@ class BrowserLauncher {
         if (process.platform === 'linux') {
             args.push(
                 '--no-sandbox',
-                '--disable-gpu',
                 '--disable-dev-shm-usage',
             );
+
+            // The container detects its GPU once at start and passes the
+            // resulting switches through supervisord. They replace the blanket
+            // --disable-gpu rather than joining it: the detected set may enable
+            // acceleration, and a browser that cannot bring up its GPU process
+            // crash-loops it, which takes the extension service worker with it
+            // and leaves a browser that never registers.
+            const gpuFlags = mode === 'chromium' ? (process.env.CHROMIUM_GPU_FLAGS ?? '').trim() : '';
+            if (gpuFlags) {
+                args.push(...gpuFlags.split(/\s+/));
+            } else {
+                args.push('--disable-gpu');
+            }
         }
 
         // Headless only for chromium mode
@@ -581,7 +763,7 @@ class BrowserLauncher {
         console.error(`[BrowserLauncher] Mode: ${mode}`);
         console.error(`[BrowserLauncher] Launching: ${chromePath}`);
         console.error(`[BrowserLauncher] Browser type: ${browserType}`);
-        console.error(`[BrowserLauncher] Profile: ${resolvedProfile?.name || (mode === 'chromium' ? '(persistent)' : '(temporary)')}`);
+        console.error(`[BrowserLauncher] Profile: ${resolvedProfile?.name || managedProfile || '(temporary)'}`);
         console.error(`[BrowserLauncher] User data dir: ${userDataDir}`);
         console.error(`[BrowserLauncher] Download dir: ${downloadDir}`);
         console.error(`[BrowserLauncher] Extension auto-load: ${autoLoadExtension ? 'Yes' : 'No (manual install required)'}`);
@@ -598,6 +780,8 @@ class BrowserLauncher {
         let newInstance: BrowserInstance | null = null;
         const startTime = Date.now();
         const timeout = 30000;
+        // Instances that appeared without an identity marker, and when.
+        const unmarkedFirstSeen = new Map<string, number>();
 
         while (Date.now() - startTime < timeout) {
             // Check if process died
@@ -607,7 +791,26 @@ class BrowserLauncher {
 
             const connected = instanceManager.getConnectedInstances();
             for (const inst of connected) {
-                if (!existingInstanceIds.has(inst.id)) {
+                if (existingInstanceIds.has(inst.id)) {
+                    continue;
+                }
+
+                if (!managedProfile || inst.profileName === managedProfile) {
+                    newInstance = inst;
+                    break;
+                }
+
+                // A new instance reporting a different profile is somebody
+                // else's browser reconnecting - adopting it is exactly the
+                // mix-up the marker exists to prevent.
+                if (inst.profileName !== undefined) {
+                    continue;
+                }
+
+                const firstSeen = unmarkedFirstSeen.get(inst.id) ?? Date.now();
+                unmarkedFirstSeen.set(inst.id, firstSeen);
+                if (Date.now() - firstSeen >= UNMARKED_ADOPTION_DELAY_MS) {
+                    console.error(`[BrowserLauncher] Instance ${inst.id} connected without an identity marker; adopting it for profile "${managedProfile}" (extension build predates profile reporting)`);
                     newInstance = inst;
                     break;
                 }
@@ -621,7 +824,7 @@ class BrowserLauncher {
             throw new Error('Browser launched but extension failed to connect within 30 seconds');
         }
 
-        console.error(`[BrowserLauncher] Extension connected: ${newInstance.id}, Port: ${newInstance.port}`);
+        console.error(`[BrowserLauncher] Extension connected: ${newInstance.id}, Port: ${newInstance.port}, Reported profile: ${newInstance.profileName ?? '(none)'}`);
 
         // Create exactly one usable first tab after the extension is connected
         // and the instance is known. Use tab creation instead of CDP navigation
@@ -646,7 +849,14 @@ class BrowserLauncher {
 
         chromeProcess.on('exit', (code) => {
             console.error(`[BrowserLauncher] Process exited for ${newInstance!.id} with code ${code}`);
+            const exited = this.instances.get(newInstance!.id);
             this.cleanup(newInstance!.id);
+            this.emitExit({
+                instanceId: newInstance!.id,
+                profile: exited?.profile,
+                profileType: exited?.profileType,
+                intentional: exited?.closing === true,
+            });
         });
 
         // Start download directory watcher
@@ -658,8 +868,10 @@ class BrowserLauncher {
             port: newInstance.port,
             process: chromeProcess,
             userDataDir,
+            downloadDir,
             browserType,
-            profile: resolvedProfile?.name,
+            profile: resolvedProfile?.name || managedProfile,
+            profileType: resolvedProfile ? 'chrome' : (managedProfile ? 'managed' : undefined),
         });
 
         return {
@@ -668,18 +880,30 @@ class BrowserLauncher {
             port: newInstance.port,
             warning,
             browserType,
-            profile: resolvedProfile?.name,
+            profile: resolvedProfile?.name || managedProfile,
+            profileType: resolvedProfile ? 'chrome' : (managedProfile ? 'managed' : undefined),
+            userDataDir,
+            downloadDirectory: downloadDir,
         };
     }
 
     async close(instanceId: string): Promise<boolean> {
         const instance = this.instances.get(instanceId);
         if (!instance) {
+            // A browser that outlived the server process has no handle here,
+            // but it still holds its profile's SingletonLock - unregistering
+            // alone would leave that profile unlaunchable until someone kills
+            // the process by hand.
+            const killed = await this.closeUnownedInstance(instanceId);
             instanceManager.unregister(instanceId);
-            return false;
+            return killed;
         }
 
         console.error(`[BrowserLauncher] Closing instance: ${instanceId}`);
+
+        // Marked before the signal so the exit handler reports a deliberate
+        // close; the provisioner relaunches crashes, not closes.
+        instance.closing = true;
 
         if (instance.process && !instance.process.killed) {
             instance.process.kill('SIGTERM');
@@ -695,28 +919,150 @@ class BrowserLauncher {
         return true;
     }
 
+    /**
+     * Terminate a browser this server did not spawn, addressed by the profile
+     * its extension reported. Without the reported identity there is nothing to
+     * match on, so the instance is only unregistered.
+     */
+    private async closeUnownedInstance(instanceId: string): Promise<boolean> {
+        const reportedProfile = instanceManager.getInstance(instanceId)?.profileName;
+        if (!reportedProfile || !profileManager.exists(reportedProfile)) {
+            return false;
+        }
+
+        const userDataDir = profileManager.getUserDataDir(reportedProfile);
+        const outcome = await killChromiumByUserDataDir(userDataDir, { exact: true });
+        console.error(`[BrowserLauncher] ${outcome === 'killed' ? 'Terminated' : 'Found no'} unowned browser for profile "${reportedProfile}" (${userDataDir})`);
+        return outcome === 'killed';
+    }
+
     private cleanup(instanceId: string): void {
         downloadWatcher.stopWatching(instanceId);
         this.instances.delete(instanceId);
         instanceManager.unregister(instanceId);
     }
 
+    /** Notified when a launched browser's process exits (see InstanceExitEvent). */
+    onInstanceExit(listener: (event: InstanceExitEvent) => void): void {
+        this.exitListeners.push(listener);
+    }
+
+    private emitExit(event: InstanceExitEvent): void {
+        for (const listener of this.exitListeners) {
+            try {
+                listener(event);
+            } catch (error) {
+                console.error('[BrowserLauncher] Instance exit listener failed:', error);
+            }
+        }
+    }
+
+    /**
+     * External extensions already sanitized into ~/.moonsurf/staged-extensions
+     * by the container's stage-extensions.sh (manifest keys Chromium rejects
+     * from an unpacked extension are stripped there). Empty everywhere else.
+     */
+    private getStagedExternalExtensions(): string[] {
+        const stageDir = join(homedir(), '.moonsurf', 'staged-extensions');
+        if (!existsSync(stageDir)) {
+            return [];
+        }
+
+        try {
+            return readdirSync(stageDir, { withFileTypes: true })
+                .filter(entry => entry.isDirectory() && existsSync(join(stageDir, entry.name, 'manifest.json')))
+                .map(entry => join(stageDir, entry.name));
+        } catch (error) {
+            console.error('[BrowserLauncher] Could not read staged external extensions:', error);
+            return [];
+        }
+    }
+
     getInstances(): LaunchedInstance[] {
         return Array.from(this.instances.values());
     }
 
-    getInstanceInfo(instanceId: string): { profile?: string; browserType: BrowserType } | null {
+    getInstanceInfo(instanceId: string): { profile?: string; profileType?: ProfileType; browserType: BrowserType; downloadDirectory: string } | null {
         const instance = this.instances.get(instanceId);
         if (!instance) {
             return null;
         }
         return {
             profile: instance.profile,
+            profileType: instance.profileType,
             browserType: instance.browserType,
+            downloadDirectory: instance.downloadDir,
         };
     }
 
-    getDownloadDirectory(): string {
+    /**
+     * Instance id of the browser running a managed profile, or null.
+     * Launcher bookkeeping first (it knows the profile even for an extension
+     * too old to report one), then the extension-reported identity, which is
+     * the only source that survives a service-worker or server restart.
+     */
+    getManagedProfileInstanceId(profileName: string): string | null {
+        const owned = this.findInstanceByManagedProfile(profileName);
+        if (owned) {
+            return owned.id;
+        }
+        return instanceManager.getInstancesByProfile(profileName)[0]?.id ?? null;
+    }
+
+    private findInstanceByManagedProfile(profileName: string): LaunchedInstance | null {
+        for (const instance of this.instances.values()) {
+            if (instance.profileType === 'managed' && instance.profile === profileName) {
+                return instance;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Counts every browser the server knows about, not just the ones it
+     * spawned: the container's own Chromium registers through the extension
+     * too, and it consumes the same CPU and RAM the cap exists to protect.
+     */
+    private enforceInstanceCap(): void {
+        const max = getConfig().browser.maxInstances;
+        const running = new Set<string>(this.instances.keys());
+        for (const instance of instanceManager.getConnectedInstances()) {
+            running.add(instance.id);
+        }
+
+        if (running.size >= max) {
+            throw new CodedError(
+                'MAX_INSTANCES_REACHED',
+                `Instance limit reached: ${running.size}/${max} browsers running. Close one or raise MAX_BROWSER_INSTANCES.`
+            );
+        }
+    }
+
+    /**
+     * Where a given instance's downloads land. Without an instance this can
+     * only be the shared root, so callers that have an id should pass it -
+     * reporting the root for a profile that downloads into a subdirectory sends
+     * whoever is looking for the file to the wrong place.
+     *
+     * The extension-reported profile is the fallback for a browser this server
+     * did not spawn (an orphan that reconnected after a restart): its name is
+     * the only thing left to derive the directory from.
+     */
+    getDownloadDirectory(instanceId?: string): string {
+        if (!instanceId) {
+            return getSystemDownloadDir();
+        }
+
+        const owned = this.instances.get(instanceId);
+        if (owned) {
+            return owned.downloadDir;
+        }
+
+        const reportedProfile = instanceManager.getInstance(instanceId)?.profileName;
+        if (reportedProfile && profileManager.exists(reportedProfile)) {
+            return profileManager.getDownloadDir(reportedProfile);
+        }
+
         return getSystemDownloadDir();
     }
 }

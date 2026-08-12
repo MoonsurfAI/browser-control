@@ -13,6 +13,7 @@ import { createServer as createHttpServer, IncomingMessage, ServerResponse, Serv
 import { createServer as createHttpsServer } from 'https';
 import { readFileSync } from 'fs';
 import { instanceManager } from './instance-manager.js';
+import { browserLauncher } from './browser-launcher.js';
 import { startWebSocketServer, getWebSocketServerUrl } from './websocket-server.js';
 import { handleMCPRequest, getMCPToolsList, executeToolREST } from './mcp-handler.js';
 import { getConfig, printConfigSummary, validateConfig, ServerConfig } from './config.js';
@@ -444,12 +445,14 @@ function createRequestHandler(config: ServerConfig) {
                 auditLog(config, 'EXTENSION_REGISTERED', {
                     instanceId: instance.id,
                     port: instance.port,
+                    profileName: instance.profileName,
                     ip: clientIP,
                 });
 
                 sendJson(res, 200, {
                     instanceId: instance.id,
                     port: instance.port,
+                    profileName: instance.profileName,
                     websocketUrl: getWebSocketServerUrl(instance.port),
                 }, config, origin);
             } catch (error) {
@@ -466,6 +469,14 @@ function createRequestHandler(config: ServerConfig) {
                 instances: instances.map(inst => ({
                     id: inst.id,
                     port: inst.port,
+                    // Extension-reported identity wins: launcher bookkeeping is
+                    // keyed by an instanceId that dies with every re-registration.
+                    profileName: inst.profileName ?? browserLauncher.getInstanceInfo(inst.id)?.profile,
+                    // What a client-side least-loaded profile selector needs.
+                    queueDepth: taskManager.getQueueDepth(inst.id),
+                    // Per profile since Phase 5; the download server exposes
+                    // the same split as /downloads?dir=<profile>.
+                    downloadDirectory: browserLauncher.getDownloadDirectory(inst.id),
                     userAgent: inst.userAgent,
                     windowId: inst.windowId,
                     connectedAt: inst.connectedAt,
@@ -491,6 +502,7 @@ function createRequestHandler(config: ServerConfig) {
                     name: t.name,
                     status: t.status,
                     instanceId: t.instanceId,
+                    profile: t.profile,
                     currentCommandIndex: t.currentCommandIndex,
                     totalCommands: t.commands.length,
                     createdAt: t.createdAt,
@@ -510,15 +522,17 @@ function createRequestHandler(config: ServerConfig) {
                 const request = JSON.parse(body) as TaskSubmitMessage;
                 request.type = 'task_submit';
 
-                const result = taskManager.submitTask(request);
+                const result = await taskManager.submitTask(request);
 
                 if ('error' in result) {
-                    sendJson(res, 400, { error: result.error }, config, origin);
+                    sendJson(res, 400, { error: result.error, code: result.code }, config, origin);
                     return;
                 }
 
                 auditLog(config, 'TASK_SUBMITTED', {
                     taskId: result.taskId,
+                    instanceId: result.instanceId,
+                    profile: result.profile,
                     queuePosition: result.queuePosition,
                     ip: clientIP,
                 });
@@ -526,6 +540,11 @@ function createRequestHandler(config: ServerConfig) {
                 sendJson(res, 201, {
                     taskId: result.taskId,
                     queuePosition: result.queuePosition,
+                    // The routed target, which auto-launch may have just
+                    // started: a caller that submitted by profile has no other
+                    // way to learn which instance its task landed on.
+                    instanceId: result.instanceId,
+                    profile: result.profile,
                     wsEndpoint: getTaskWebSocketUrl(),
                 }, config, origin);
             } catch (error) {

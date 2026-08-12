@@ -172,7 +172,16 @@ function setupEventHandlers(wss: WebSocketServer): void {
 function handleMessage(client: TaskClient, message: TaskClientMessage): void {
     switch (message.type) {
         case 'task_submit':
-            handleTaskSubmit(client, message);
+            handleTaskSubmit(client, message).catch(error => {
+                console.error('[TaskWS] Task submit failed:', error);
+                sendMessage(client.ws, {
+                    type: 'task_submit_response',
+                    taskId: '',
+                    status: 'rejected',
+                    error: error instanceof Error ? error.message : String(error),
+                    errorCode: 'SUBMIT_FAILED',
+                });
+            });
             break;
 
         case 'task_list':
@@ -204,8 +213,10 @@ function handleMessage(client: TaskClient, message: TaskClientMessage): void {
     }
 }
 
-function handleTaskSubmit(client: TaskClient, message: TaskSubmitMessage): void {
-    const result = taskManager.submitTask(message);
+async function handleTaskSubmit(client: TaskClient, message: TaskSubmitMessage): Promise<void> {
+    // Routing by profile can auto-launch a browser, so this can take tens of
+    // seconds; the client stays connected and simply gets its response later.
+    const result = await taskManager.submitTask(message);
 
     if ('error' in result) {
         sendMessage(client.ws, {
@@ -213,6 +224,7 @@ function handleTaskSubmit(client: TaskClient, message: TaskSubmitMessage): void 
             taskId: '',
             status: 'rejected',
             error: result.error,
+            errorCode: result.code,
         });
         return;
     }
@@ -225,6 +237,8 @@ function handleTaskSubmit(client: TaskClient, message: TaskSubmitMessage): void 
         taskId: result.taskId,
         status: 'accepted',
         queuePosition: result.queuePosition,
+        instanceId: result.instanceId,
+        profile: result.profile,
     });
 }
 
@@ -238,6 +252,7 @@ function handleTaskList(client: TaskClient, message: TaskListRequestMessage): vo
             name: t.name,
             status: t.status,
             instanceId: t.instanceId,
+            profile: t.profile,
             currentCommandIndex: t.currentCommandIndex,
             totalCommands: t.commands.length,
             createdAt: t.createdAt,

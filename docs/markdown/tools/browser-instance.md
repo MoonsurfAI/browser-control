@@ -15,12 +15,12 @@ Manage browser instances. Launch new browsers, list connected instances, close b
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `action` | string | Yes | One of: `list`, `new`, `close`, `profiles` |
+| `action` | string | Yes | One of: `list`, `new`, `close`, `profiles`, `profile_create`, `profile_delete` |
 | `instanceId` | string | For `close` | Instance ID to close |
 | `url` | string | No | URL to open on launch |
 | `mode` | string | No | Browser mode: `chrome`, `testing`, `chromium` |
 | `headless` | boolean | No | Run headless (chromium mode only) |
-| `profile` | string | No | Chrome profile name (chrome mode only) |
+| `profile` | string | No | Profile to use. In `chrome` mode, a Chrome profile name. In `chromium` mode, a **managed profile** — an isolated, persistent identity with its own cookies, logins and downloads. Omitted means the `default` profile. Required for `profile_create` / `profile_delete`. |
 | `extensions` | string[] | No | Additional extension paths |
 | `closeOtherTabs` | boolean | No | Close other tabs after launch |
 
