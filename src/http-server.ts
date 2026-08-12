@@ -38,6 +38,14 @@ const rateLimitMap = new Map<string, RateLimitEntry>();
 // Well under the ~100s idle timeout imposed by Cloudflare tunnels and most proxies.
 const SSE_HEARTBEAT_INTERVAL_MS = 30000;
 
+// Content-derived build identity stamped into the Docker image by
+// docker-image/browser/build.sh and exported by the container entrypoint.
+// Reporting it from /health lets a deploy script prove the RUNNING server is
+// the artifact that was just built — the npm-pack tarball keeps the same
+// filename between versions, so without this a stale tarball ships inside a
+// successful-looking image build with no error anywhere. Null outside Docker.
+const BUILD_ID = process.env.MOONSURF_BUILD_ID || null;
+
 // ============================================================================
 // Utility Functions
 // ============================================================================
@@ -295,6 +303,7 @@ function createRequestHandler(config: ServerConfig) {
             sendJson(res, 200, {
                 status: 'ok',
                 version: '2.1.0',
+                build: BUILD_ID,
                 connectedInstances: instanceManager.getConnectedInstances().length,
                 sseClients: sseClients.size,
                 auth: config.auth.enabled ? 'enabled' : 'disabled',
@@ -311,6 +320,7 @@ function createRequestHandler(config: ServerConfig) {
             sendJson(res, 200, {
                 name: 'moonsurf-mcp',
                 version: '2.1.0',
+                build: BUILD_ID,
                 endpoints: {
                     sse: `${baseUrl}/sse`,
                     message: `${baseUrl}/message`,
