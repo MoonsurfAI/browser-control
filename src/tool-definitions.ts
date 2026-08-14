@@ -36,7 +36,7 @@ export const toolDefinitions = [
                 },
                 profile: {
                     type: 'string',
-                    description: 'Profile name. chromium mode: managed profile (created if missing), defaults to "default". chrome mode: Chrome profile. Also the target of profile_create/profile_delete',
+                    description: 'Profile name. chromium mode: an existing managed profile, defaults to "default"; launching never creates one, so use profile_create first (a new profile is empty and needs a manual login before it can do anything). Use action:profiles to see what exists. chrome mode: Chrome profile. Also the target of profile_create/profile_delete',
                 },
                 autostart: {
                     type: 'boolean',
