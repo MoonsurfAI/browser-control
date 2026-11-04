@@ -6,6 +6,10 @@
  */
 
 export interface ServerConfig {
+    // True when REMOTE_MODE=true (Docker image, droplets). Turns the local
+    // guard off; see local-guard.ts.
+    remoteMode: boolean;
+
     // Server binding
     host: string;
     port: number;
@@ -21,6 +25,10 @@ export interface ServerConfig {
         enabled: boolean;
         tokens: string[];
     };
+
+    // Extra chrome-extension ids the local guard accepts as an Origin, on top
+    // of the Web Store id and the unpacked copies this server loads itself.
+    allowedExtensionIds: string[];
 
     // TLS/HTTPS
     tls: {
@@ -100,6 +108,8 @@ export function loadConfig(): ServerConfig {
     const isRemote = parseBoolean(process.env.REMOTE_MODE, false);
 
     return {
+        remoteMode: isRemote,
+
         // Server binding - use 0.0.0.0 for remote mode to accept external connections
         host: process.env.HOST || (isRemote ? '0.0.0.0' : 'localhost'),
         port: parseNumber(process.env.PORT, 3300),
@@ -115,6 +125,9 @@ export function loadConfig(): ServerConfig {
             enabled: parseBoolean(process.env.AUTH_ENABLED, isRemote),
             tokens: parseStringArray(process.env.AUTH_TOKENS, []),
         },
+
+        allowedExtensionIds: parseStringArray(process.env.MOONSURF_ALLOWED_EXTENSION_IDS, [])
+            .map(id => id.toLowerCase()),
 
         // TLS/HTTPS
         tls: {

@@ -8,6 +8,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { instanceManager } from './instance-manager.js';
 import { getConfig } from './config.js';
+import { checkUpgrade, logRefusal } from './local-guard.js';
 import type { ExtensionMessage, HelloMessage } from './types.js';
 
 const servers = new Map<number, WebSocketServer>();
@@ -31,6 +32,17 @@ export function startWebSocketServer(port: number): WebSocketServer {
     const wss = new WebSocketServer({
         port,
         host: config.wsHost, // Always localhost
+        // Same Host and Origin rules as the HTTP API, so a web page cannot
+        // open the socket handed out by /register and pose as the extension.
+        verifyClient: (info, done) => {
+            const refusal = checkUpgrade(info.req, config, port, config.wsHost);
+            if (refusal) {
+                logRefusal(`WebSocket:${port}`, info.req, refusal);
+                done(false, refusal.status, 'Forbidden');
+                return;
+            }
+            done(true);
+        },
     });
 
     setupWebSocketHandlers(wss, port);

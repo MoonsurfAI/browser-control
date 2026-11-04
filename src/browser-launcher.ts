@@ -9,6 +9,7 @@ import { instanceManager } from './instance-manager.js';
 import { downloadWatcher, getSystemDownloadDir } from './download-watcher.js';
 import { profileManager, DEFAULT_PROFILE_NAME } from './profile-manager.js';
 import { getConfig } from './config.js';
+import { allowUnpackedExtensionPath } from './local-guard.js';
 import { CodedError } from './types.js';
 import type { BrowserInstance } from './types.js';
 
@@ -705,6 +706,9 @@ class BrowserLauncher {
             // the control extension down with it.
             const externalExtensions = managedProfile ? this.getStagedExternalExtensions() : [];
             const allExtensions = [moonsurfExtensionPath, ...additionalExtensions, ...externalExtensions];
+            // The local guard only accepts known extension origins; an
+            // unpacked copy's id comes from its path.
+            allowUnpackedExtensionPath(moonsurfExtensionPath);
             args.push(`--load-extension=${allExtensions.join(',')}`);
             args.push(`--disable-extensions-except=${allExtensions.join(',')}`);
 

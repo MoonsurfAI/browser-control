@@ -19,6 +19,7 @@ import { handleMCPRequest, getMCPToolsList, executeToolREST } from './mcp-handle
 import { getConfig, printConfigSummary, validateConfig, ServerConfig } from './config.js';
 import { taskManager } from './task-manager.js';
 import { getTaskWebSocketUrl } from './task-websocket-server.js';
+import { checkHttp, describeLocalGuard, logRefusal } from './local-guard.js';
 import type { RegistrationRequest, Task, TaskSubmitMessage, TaskStatus } from './types.js';
 
 interface SSEClient {
@@ -108,10 +109,10 @@ function getCorsHeaders(config: ServerConfig, origin?: string): Record<string, s
     const headers: Record<string, string> = {};
 
     if (!config.cors.enabled) {
-        // Default permissive CORS for local mode
-        headers['Access-Control-Allow-Origin'] = '*';
-        headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-        headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
+        // No CORS headers at all. This used to answer '*', which let any web
+        // page read every response. The extension does not need CORS: its
+        // host_permissions cover localhost, and the local guard has already
+        // refused every other Origin before a route runs.
         return headers;
     }
 
@@ -275,6 +276,18 @@ function createRequestHandler(config: ServerConfig) {
         const url = new URL(req.url || '/', baseUrl);
         const origin = req.headers['origin'];
         const clientIP = getClientIP(req);
+
+        // Local guard first, before any route (including /health, /info and
+        // preflights). A no-op in remote mode or on a non-loopback bind.
+        const refusal = checkHttp(req, config);
+        if (refusal) {
+            logRefusal('HTTP', req, refusal);
+            res.writeHead(refusal.status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Forbidden', reason: refusal.reason }));
+            // Do not read or parse the body of a refused request.
+            req.resume();
+            return;
+        }
 
         // CORS preflight
         if (req.method === 'OPTIONS') {
@@ -724,6 +737,7 @@ export function startHttpServer(): void {
     }
 
     printConfigSummary(config);
+    console.error(describeLocalGuard(config));
 
     const handler = createRequestHandler(config);
     let server: Server;

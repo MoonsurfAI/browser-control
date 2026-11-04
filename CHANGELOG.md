@@ -2,6 +2,18 @@
 
 This changelog documents major version releases only.
 
+## [Unreleased]
+
+### Security
+
+- **Local guard** (`src/local-guard.ts`): in local mode (`REMOTE_MODE` off, loopback `HOST`) every HTTP request and every extension/task WebSocket upgrade is refused with `403` when its `Host` is not `localhost`, `127.0.0.1` or `[::1]` with the server's port, or when it carries an `Origin` other than an allowed `chrome-extension://` id. HTTP `POST`s must be `application/json` (except `/oauth/token` and `/tasks/:id/cancel`). This stops web pages and DNS-rebinding hosts from calling the REST API or registering as a browser.
+- `MOONSURF_ALLOWED_EXTENSION_IDS`: extra extension ids to accept, on top of the Web Store id and the unpacked copies the server loads.
+- With CORS disabled (the local default) the server no longer sends `Access-Control-Allow-Origin: *`.
+
+### Fixed
+
+- `WS_PORT_START` / `WS_PORT_END` are now honoured when handing out extension ports (they were always 3301-3399).
+
 ## [2.0.0] - 2026-01-26
 
 ### Added

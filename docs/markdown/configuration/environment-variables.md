@@ -100,6 +100,26 @@ Comma-separated list of valid authentication tokens.
 
 **Required** when `AUTH_ENABLED=true` and accepting external connections.
 
+### MOONSURF_ALLOWED_EXTENSION_IDS
+
+Extra Chrome extension ids the local guard accepts as a request `Origin`, on top of the Chrome Web Store id (`kkmkboholimclkkamngekgpijmbkdgha`) and the unpacked copies the server loads itself. Only used in local mode (see [Local guard](#local-guard)).
+
+| Property | Value |
+|----------|-------|
+| Default | (none) |
+| Type | Comma-separated extension ids |
+| Example | `MOONSURF_ALLOWED_EXTENSION_IDS=abcdefghijklmnopabcdefghijklmnop` |
+
+### Local guard
+
+In local mode (`REMOTE_MODE` not `true` and `HOST` is `localhost`, `127.0.0.1` or `::1`) the server refuses with `403`, before any route:
+
+- a `Host` header other than `localhost`, `127.0.0.1` or `[::1]` with the server's port (or the host of `PUBLIC_URL`);
+- an `Origin` header that is not `chrome-extension://<allowed id>` (requests without `Origin`, such as AI apps, curl and n8n, pass);
+- a `POST` whose `Content-Type` is not `application/json` (except `/oauth/token` and `/tasks/:id/cancel`, which never read a body).
+
+The extension and task WebSocket ports apply the same `Host` and `Origin` rules. With `CORS_ENABLED=false` (the local default) no `Access-Control-Allow-Origin` header is sent. Remote mode is unchanged.
+
 ## TLS/HTTPS
 
 ### TLS_ENABLED

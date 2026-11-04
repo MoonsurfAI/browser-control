@@ -1,6 +1,7 @@
 import type { WebSocket } from 'ws';
 import type { BrowserInstance, RegistrationRequest, PendingCall, ToolCallMessage, ExtensionMessage } from './types.js';
 import { config } from './types.js';
+import { getConfig } from './config.js';
 import { DEFAULT_PROFILE_NAME } from './profile-manager.js';
 
 /**
@@ -29,7 +30,12 @@ class InstanceManager {
     private disconnectCallbacks: Array<(instanceId: string) => void> = [];
 
     getNextAvailablePort(): number | null {
-        for (let port = config.instancePortStart; port <= config.instancePortEnd; port++) {
+        // WS_PORT_START / WS_PORT_END (default 3301-3399, the same range the
+        // old hard-coded constants gave). These were read into the config and
+        // reported by /info but never used here, so a server on another PORT
+        // still handed out 3301 and collided with a second server.
+        const { wsPortStart, wsPortEnd } = getConfig();
+        for (let port = wsPortStart; port <= wsPortEnd; port++) {
             if (!this.portToInstance.has(port)) {
                 return port;
             }

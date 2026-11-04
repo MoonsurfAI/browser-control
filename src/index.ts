@@ -33,12 +33,19 @@ Environment Variables:
                           Start a profile's browser on task submit (default: true)
   AUTH_ENABLED            Enable token authentication
   AUTH_TOKENS             Comma-separated list of valid tokens
+  MOONSURF_ALLOWED_EXTENSION_IDS
+                          Extra chrome-extension ids accepted as Origin in local mode
   LOG_LEVEL               Logging level: debug | info | warn | error
   SELF_HEALING_ENABLED    Enable AI self-healing for task failures (default: true)
   OPENROUTER_API_KEY      OpenRouter API key for AI self-healing
   OPENROUTER_MODEL        OpenRouter model (default: openai/gpt-5.5)
   SELF_HEALING_MAX_ATTEMPTS
                           Max healing attempts per failed command (default: 3)
+
+Local mode (REMOTE_MODE off, loopback HOST) answers 403 to a Host other than
+localhost/127.0.0.1/[::1]:PORT, to an Origin other than an allowed
+chrome-extension:// id, and to a POST that is not application/json. Requests
+without an Origin header (AI apps, curl) are unaffected.
 
 Examples:
   moonsurf                          Start the MCP server

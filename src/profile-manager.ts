@@ -17,6 +17,7 @@ import { homedir } from 'os';
 import { dirname, join } from 'path';
 import { getSystemDownloadDir } from './download-watcher.js';
 import { CodedError } from './types.js';
+import { allowUnpackedExtensionPath } from './local-guard.js';
 import type { ManagedProfile } from './types.js';
 
 /** Path-safe, and doubles as the per-profile downloads subdirectory name. */
@@ -227,8 +228,8 @@ class ProfileManager {
      * Copied fresh on every launch so a server upgrade cannot leave a profile
      * running a stale extension build. Unpacked-extension IDs are derived from
      * the load path, so each profile's copy gets its own extension ID - which
-     * is harmless: nothing keys on the extension ID and chrome.storage is
-     * per-profile regardless.
+     * is harmless: chrome.storage is per-profile regardless, and the local
+     * guard is told about each copy's ID below.
      */
     stageExtension(name: string, sourceExtensionDir: string): string {
         this.validateName(name);
@@ -241,6 +242,10 @@ class ProfileManager {
         mkdirSync(this.getProfileDir(name), { recursive: true });
         cpSync(sourceExtensionDir, staged, { recursive: true });
         writeFileSync(join(staged, PROFILE_MARKER_FILE), JSON.stringify({ profileName: name }, null, 2));
+
+        // This copy's extension id is new (it is derived from the path), and
+        // its registration will carry it as the Origin.
+        allowUnpackedExtensionPath(staged);
 
         return staged;
     }

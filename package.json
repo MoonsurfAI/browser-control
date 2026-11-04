@@ -23,6 +23,7 @@
     "scripts": {
         "build": "tsc",
         "start": "node dist/index.js",
+        "test": "npm run build && node --test test/local-guard.test.mjs",
         "dev": "tsc --watch",
         "clean": "rm -rf dist",
         "prepublishOnly": "npm run clean && npm run build",

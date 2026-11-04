@@ -10,6 +10,7 @@ import { IncomingMessage } from 'http';
 import { randomUUID } from 'crypto';
 import { taskManager } from './task-manager.js';
 import { getConfig } from './config.js';
+import { checkUpgrade, logRefusal } from './local-guard.js';
 import type {
     Task,
     TaskStatus,
@@ -60,6 +61,12 @@ export function startTaskWebSocketServer(port: number): WebSocketServer {
         port,
         host: config.tasks.wsHost,
         verifyClient: (info, done) => {
+            const refusal = checkUpgrade(info.req, config, port, config.tasks.wsHost, [config.tasks.publicUrl, config.publicUrl]);
+            if (refusal) {
+                logRefusal('TaskWS', info.req, refusal);
+                done(false, refusal.status, 'Forbidden');
+                return;
+            }
             if (!isTaskClientAuthorized(config, info.req)) {
                 console.error('[TaskWS] Rejected unauthenticated connection');
                 done(false, 401, 'Authentication required');
