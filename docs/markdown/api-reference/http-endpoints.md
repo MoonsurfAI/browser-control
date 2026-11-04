@@ -242,7 +242,8 @@ curl -X POST http://localhost:3300/register \
   -d '{
     "extensionId": "ext-abc123",
     "userAgent": "Mozilla/5.0...",
-    "windowId": 12345
+    "windowId": 12345,
+    "browser": { "name": "Microsoft Edge", "version": "142" }
   }'
 ```
 
@@ -253,6 +254,16 @@ curl -X POST http://localhost:3300/register \
 | `extensionId` | string | Extension identifier |
 | `userAgent` | string | Browser user agent |
 | `windowId` | number | Browser window ID |
+| `browser` | object | Optional. The Chromium browser the extension detected it runs in (extension 2.1.2+); omitted when it cannot tell. See below. |
+
+**`browser` object:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | `"Google Chrome"`, `"Microsoft Edge"`, `"Brave"`, `"Opera"`, `"Vivaldi"`, `"Arc"`, `"Chromium"`, `"Yandex"`, or another brand string the browser reports. Non-empty, at most 50 characters. |
+| `version` | string | Optional. Major version, e.g. `"142"`. At most 20 characters. |
+
+The server treats `browser` as untrusted input: it is kept only when it is an object with a valid `name`; a `version` that is not a non-empty string of at most 20 characters is dropped, as is any other field. Kept values are stored and returned as sent. Registrations without `browser` (older extensions) work as before.
 
 **Response:**
 ```json
@@ -281,6 +292,7 @@ curl -H "Authorization: Bearer your-token" \
       "id": "inst_abc123",
       "port": 3301,
       "userAgent": "Mozilla/5.0...",
+      "browser": { "name": "Microsoft Edge", "version": "142" },
       "windowId": 12345,
       "connectedAt": "2024-01-15T10:30:00.000Z",
       "lastActivity": "2024-01-15T10:35:00.000Z"
@@ -288,6 +300,8 @@ curl -H "Authorization: Bearer your-token" \
   ]
 }
 ```
+
+`browser` is the object the extension sent at `/register`, after validation, unchanged. It is absent when the extension sent none (builds before 2.1.2, or the browser could not be determined) or sent an invalid one.
 
 ## REST Tools API
 

@@ -2,6 +2,12 @@
 
 This changelog documents major version releases only.
 
+## [2.2.1] - Unreleased
+
+### Added
+
+- **Browser brand on instances.** `POST /register` accepts an optional `browser: { name, version? }` (sent by extension 2.1.2+, e.g. `{ "name": "Microsoft Edge", "version": "142" }`), and `GET /instances` returns it unchanged as `browser` on each instance. It is validated as untrusted input: an object whose `name` is a non-empty string of at most 50 characters, with `version` kept only when it is a non-empty string of at most 20 characters; any other field is dropped, and an invalid `name` drops the whole value. Older extensions that send no `browser` keep working; the field is then absent.
+
 ## [2.2.0] - Unreleased
 
 The release Moonsurf Desktop ships inside (plan 2026-11-04-moonsurf-desktop-local, slices S1 to S3).

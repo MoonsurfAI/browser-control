@@ -23,6 +23,7 @@ import {
     WEB_STORE_EXTENSION_ID,
 } from '../dist/local-guard.js';
 import { loadConfig } from '../dist/config.js';
+import { normalizeBrowserBrand } from '../dist/instance-manager.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EXT_ORIGIN = `chrome-extension://${WEB_STORE_EXTENSION_ID}`;
@@ -69,6 +70,31 @@ describe('unpacked extension id', () => {
 
     test('POSIX hashes the UTF-8 path bytes', () => {
         assert.equal(unpackedExtensionIdForPath('/a/b', 'linux'), generateExtensionId(Buffer.from('/a/b', 'utf8')));
+    });
+});
+
+// ============================================================================
+// Browser brand reported at /register (unit)
+// ============================================================================
+
+describe('browser brand normalisation', () => {
+    test('a valid brand is kept unchanged', () => {
+        assert.deepEqual(normalizeBrowserBrand({ name: 'Microsoft Edge', version: '142' }), { name: 'Microsoft Edge', version: '142' });
+        assert.deepEqual(normalizeBrowserBrand({ name: 'Brave' }), { name: 'Brave' });
+        assert.deepEqual(normalizeBrowserBrand({ name: 'x'.repeat(50), version: '1'.repeat(20) }), { name: 'x'.repeat(50), version: '1'.repeat(20) });
+    });
+    test('unknown fields are dropped', () => {
+        assert.deepEqual(normalizeBrowserBrand({ name: 'Opera', version: '124', channel: 'beta', extra: { a: 1 } }), { name: 'Opera', version: '124' });
+    });
+    test('an invalid version is dropped, the name kept', () => {
+        for (const version of ['1'.repeat(21), '', '   ', 142, null, ['142'], { major: 142 }]) {
+            assert.deepEqual(normalizeBrowserBrand({ name: 'Vivaldi', version }), { name: 'Vivaldi' }, JSON.stringify(version));
+        }
+    });
+    test('an invalid name drops the whole brand', () => {
+        for (const value of [{ name: 'x'.repeat(51) }, { name: '' }, { name: '  ' }, { name: 42 }, { version: '142' }, {}, 'Google Chrome', 142, null, undefined, [{ name: 'Brave' }]]) {
+            assert.equal(normalizeBrowserBrand(value), undefined, JSON.stringify(value));
+        }
     });
 });
 
@@ -325,5 +351,72 @@ describe('REMOTE_MODE=true: guard off, behaviour as before', () => {
     test('task socket: Origin not checked, token still required', async () => {
         assert.equal(await wsOutcome(REMOTE.tasks, { origin: EVIL_ORIGIN }), 401);
         assert.equal(await wsOutcome(REMOTE.tasks, { origin: EVIL_ORIGIN, ...BEARER }), 'open');
+    });
+});
+
+// ============================================================================
+// Browser brand: /register -> /instances (integration)
+// ============================================================================
+
+describe('browser brand passes from /register to /instances', () => {
+    /**
+     * Registers like the extension does, completes the hello handshake so the
+     * instance counts as connected, reads its /instances entry, then closes the
+     * socket (which unregisters it and frees the port for the next case).
+     */
+    async function registerAndList(registration) {
+        const res = await local({ method: 'POST', path: '/register', headers: { origin: EXT_ORIGIN, ...JSON_CT }, body: JSON.stringify(registration) });
+        assert.equal(res.status, 200, res.body);
+        const { instanceId, port } = JSON.parse(res.body);
+
+        let ws;
+        for (let i = 0; ; i++) {
+            try {
+                ws = await new Promise((resolve, reject) => {
+                    const socket = new WebSocket(`ws://localhost:${port}`, { headers: { host: `localhost:${port}`, origin: EXT_ORIGIN } });
+                    socket.on('open', () => resolve(socket));
+                    socket.on('error', reject);
+                });
+                break;
+            } catch (err) {
+                if (i >= 20) throw err;
+                await new Promise(r => setTimeout(r, 100));
+            }
+        }
+        try {
+            const welcome = new Promise(resolve => ws.once('message', d => resolve(JSON.parse(d.toString()))));
+            ws.send(JSON.stringify({ type: 'hello', instanceId }));
+            assert.equal((await welcome).type, 'welcome');
+
+            const list = await local({ path: '/instances', headers: BEARER });
+            assert.equal(list.status, 200, list.body);
+            const entry = JSON.parse(list.body).instances.find(inst => inst.id === instanceId);
+            assert.ok(entry, list.body);
+            return entry;
+        } finally {
+            const closed = new Promise(resolve => ws.once('close', resolve));
+            ws.close();
+            await closed;
+        }
+    }
+
+    test('a valid browser is returned unchanged', async () => {
+        const entry = await registerAndList({ userAgent: 'probe', windowId: 1, browser: { name: 'Microsoft Edge', version: '142' } });
+        assert.deepEqual(entry.browser, { name: 'Microsoft Edge', version: '142' });
+    });
+
+    test('oversized or invalid values are dropped', async () => {
+        const entry = await registerAndList({ userAgent: 'probe', windowId: 1, browser: { name: 'Brave', version: 'v'.repeat(21), extra: 'x' } });
+        assert.deepEqual(entry.browser, { name: 'Brave' });
+        const oversized = await registerAndList({ userAgent: 'probe', windowId: 1, browser: { name: 'n'.repeat(51), version: '142' } });
+        assert.equal('browser' in oversized, false);
+        const notAnObject = await registerAndList({ userAgent: 'probe', windowId: 1, browser: 'Google Chrome' });
+        assert.equal('browser' in notAnObject, false);
+    });
+
+    test('no browser (extensions before 2.1.2) leaves the field absent', async () => {
+        const entry = await registerAndList({ userAgent: 'probe', windowId: 1 });
+        assert.equal('browser' in entry, false);
+        assert.equal(entry.userAgent, 'probe');
     });
 });

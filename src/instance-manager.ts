@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import type { BrowserInstance, RegistrationRequest, PendingCall, ToolCallMessage, ExtensionMessage } from './types.js';
+import type { BrowserBrand, BrowserInstance, RegistrationRequest, PendingCall, ToolCallMessage, ExtensionMessage } from './types.js';
 import { config } from './types.js';
 import { getConfig } from './config.js';
 import { DEFAULT_PROFILE_NAME } from './profile-manager.js';
@@ -16,6 +16,27 @@ function normalizeProfileName(value: unknown): string | undefined {
     }
     const trimmed = value.trim();
     return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * The extension's self-reported browser brand, also untrusted input. Kept only
+ * when it is an object whose `name` is a non-empty string of at most 50
+ * characters; `version` is kept when it is a non-empty string of at most 20
+ * characters. Kept values are stored as sent; any other field is dropped.
+ */
+export function normalizeBrowserBrand(value: unknown): BrowserBrand | undefined {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return undefined;
+    }
+    const { name, version } = value as { name?: unknown; version?: unknown };
+    if (typeof name !== 'string' || name.trim().length === 0 || name.length > 50) {
+        return undefined;
+    }
+    const brand: BrowserBrand = { name };
+    if (typeof version === 'string' && version.trim().length > 0 && version.length <= 20) {
+        brand.version = version;
+    }
+    return brand;
 }
 
 class InstanceManager {
@@ -60,12 +81,13 @@ class InstanceManager {
             lastActivity: Date.now(),
             lastPong: Date.now(),
             profileName: normalizeProfileName(request.profileName),
+            browser: normalizeBrowserBrand(request.browser),
         };
 
         this.instances.set(instanceId, instance);
         this.portToInstance.set(port, instanceId);
 
-        console.log(`[InstanceManager] Registered instance ${instanceId} on port ${port}${instance.profileName ? ` (profile ${instance.profileName})` : ''}`);
+        console.log(`[InstanceManager] Registered instance ${instanceId} on port ${port}${instance.profileName ? ` (profile ${instance.profileName})` : ''}${instance.browser ? ` [${instance.browser.name}]` : ''}`);
         return instance;
     }
 

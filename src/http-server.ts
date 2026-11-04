@@ -524,6 +524,9 @@ function createRequestHandler(config: ServerConfig) {
                     // the same split as /downloads?dir=<profile>.
                     downloadDirectory: browserLauncher.getDownloadDirectory(inst.id),
                     userAgent: inst.userAgent,
+                    // Extension-detected brand ({ name, version? }); absent for
+                    // extensions older than 2.1.2 or when it could not tell.
+                    browser: inst.browser,
                     windowId: inst.windowId,
                     connectedAt: inst.connectedAt,
                     lastActivity: inst.lastActivity,

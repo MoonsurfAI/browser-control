@@ -15,12 +15,27 @@ export interface BrowserInstance {
      * chrome/testing browsers, and for extension builds older than 2.1.0.
      */
     profileName?: string;
+    /**
+     * Which Chromium browser the extension runs in, as it detected it at
+     * registration. Undefined for extension builds older than 2.1.2 and when
+     * the extension could not tell.
+     */
+    browser?: BrowserBrand;
+}
+
+/** Browser brand reported by the extension, e.g. { name: 'Microsoft Edge', version: '142' }. */
+export interface BrowserBrand {
+    /** "Google Chrome", "Microsoft Edge", "Brave", "Opera", "Vivaldi", "Arc", "Chromium", "Yandex", or another brand string. */
+    name: string;
+    /** Major version, e.g. "142". */
+    version?: string;
 }
 
 export interface RegistrationRequest {
     userAgent: string;
     windowId: number;
     profileName?: string;
+    browser?: BrowserBrand;
 }
 
 /**
