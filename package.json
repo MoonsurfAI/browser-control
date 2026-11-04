@@ -1,6 +1,6 @@
 {
     "name": "@moonsurf/browser-control",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "description": "AI-native browser automation. MCP server that gives AI agents complete control over web browsers.",
     "type": "module",
     "main": "dist/index.js",
@@ -21,9 +21,13 @@
         "README.md"
     ],
     "scripts": {
+        "prebuild": "node scripts/gen-version.mjs",
         "build": "tsc",
+        "build:bin": "npm run build && node scripts/build-sea.mjs",
+        "smoke:bin": "node scripts/smoke-bin.mjs",
         "start": "node dist/index.js",
-        "test": "npm run build && node --test test/local-guard.test.mjs",
+        "test": "npm run build && node --test --test-concurrency=1 test/local-guard.test.mjs test/transports.test.mjs",
+        "predev": "node scripts/gen-version.mjs",
         "dev": "tsc --watch",
         "clean": "rm -rf dist",
         "prepublishOnly": "npm run clean && npm run build",
@@ -70,7 +74,9 @@
         "@types/node": "^22.10.2",
         "@types/ws": "^8.5.13",
         "adm-zip": "^0.5.16",
+        "esbuild": "^0.28.2",
         "marked": "^15.0.0",
+        "postject": "^1.0.0-alpha.6",
         "typescript": "^5.7.2"
     }
 }

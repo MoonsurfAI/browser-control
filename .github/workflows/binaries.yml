@@ -1,0 +1,253 @@
+# Single-executable server binaries (S3): one file per platform, named as
+# Tauri sidecars (moonsurf-server-<rust target triple>[.exe]), for Moonsurf
+# Desktop. On a v* tag the four binaries and a combined SHA256SUMS are
+# attached to a GitHub Release.
+#
+# Signing runs only when its secrets are configured; without them every
+# signing step is skipped and the binaries are published unsigned (macOS ones
+# carry an ad-hoc signature so they run on Apple silicon).
+#   macOS:   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD,
+#            APPLE_SIGNING_IDENTITY; notarization also needs APPLE_API_ISSUER,
+#            APPLE_API_KEY (key id) and APPLE_API_PRIVATE_KEY (.p8 contents).
+#   Windows: ES_USERNAME, ES_PASSWORD, ES_CREDENTIAL_ID, ES_TOTP_SECRET
+#            (SSL.com eSigner).
+
+name: Binaries
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple silicon.
+          - target: aarch64-apple-darwin
+            os: macos-15
+          # Intel Mac. macos-13 was retired in December 2025; macos-15-intel
+          # is GitHub's Intel image. (Plain macos-15 is arm64.)
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          # The glibc floor of the binary is that of the official Node.js
+          # linux-x64 build it is made from (glibc 2.28), not of the runner,
+          # so the runner does not need to be old. 24.04 rather than 22.04,
+          # which entered deprecation (with brownouts) in September 2026. The
+          # "glibc floor" step below fails the build if that ever changes.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+    env:
+      BIN: bin/moonsurf-server-${{ matrix.target }}${{ startsWith(matrix.target, 'x86_64-pc-windows') && '.exe' || '' }}
+      # secrets cannot be used in step `if:`; these flags can.
+      APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+      APPLE_NOTARIZE: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_ISSUER != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_PRIVATE_KEY != '' }}
+      WINDOWS_SIGNING: ${{ secrets.ES_USERNAME != '' && secrets.ES_PASSWORD != '' && secrets.ES_CREDENTIAL_ID != '' && secrets.ES_TOTP_SECRET != '' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - run: npm ci
+
+      # All four targets build natively on their own architecture, so the
+      # full suite runs everywhere.
+      - run: npm test
+
+      - name: Put signtool on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($signtool) { $signtool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
+          else { Write-Output "signtool not found; the Node.js signature stays on the copy until eSigner signs it" }
+
+      - run: npm run build:bin
+
+      - name: Smoke test
+        run: node scripts/smoke-bin.mjs "$BIN"
+
+      - name: glibc floor (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          floor="$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
+          echo "highest GLIBC symbol version: $floor"
+          if [ "$(printf '%s\n' "$floor" 2.28 | sort -V | tail -1)" != "2.28" ]; then
+            echo "::error::binary needs glibc $floor (> 2.28)"
+            exit 1
+          fi
+
+      # ---------------------------------------------------------------- macOS
+      - name: Import signing certificate (macOS)
+        if: runner.os == 'macOS' && env.APPLE_SIGNING == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/moonsurf-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -A -t cert
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Sign (macOS)
+        if: runner.os == 'macOS' && env.APPLE_SIGNING == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          codesign --force --options runtime --timestamp \
+            --entitlements build/entitlements.mac.plist \
+            --keychain "$KEYCHAIN" \
+            --sign "$APPLE_SIGNING_IDENTITY" "$BIN"
+          codesign --verify --strict --verbose=2 "$BIN"
+          codesign --display --entitlements - "$BIN"
+
+      - name: Notarize (macOS)
+        if: runner.os == 'macOS' && env.APPLE_SIGNING == 'true' && env.APPLE_NOTARIZE == 'true'
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+          printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$key"
+          zip="$RUNNER_TEMP/$(basename "$BIN").zip"
+          ditto -c -k --keepParent "$BIN" "$zip"
+          xcrun notarytool submit "$zip" --key "$key" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
+            --wait --output-format json | tee "$RUNNER_TEMP/notary.json"
+          rm -f "$key"
+          status="$(node -p "require(process.argv[1]).status" "$RUNNER_TEMP/notary.json")"
+          if [ "$status" != "Accepted" ]; then
+            echo "::error::notarization status: $status"
+            exit 1
+          fi
+          # A bare Mach-O executable cannot be stapled; Gatekeeper looks the
+          # ticket up online. The app bundle that embeds it is stapled by the
+          # desktop-app release.
+
+      - name: Smoke test signed binary (macOS)
+        if: runner.os == 'macOS' && env.APPLE_SIGNING == 'true'
+        run: node scripts/smoke-bin.mjs "$BIN"
+
+      - name: Remove signing keychain (macOS)
+        if: always() && runner.os == 'macOS' && env.KEYCHAIN != ''
+        run: security delete-keychain "$KEYCHAIN" || true
+
+      # -------------------------------------------------------------- Windows
+      - name: Sign (Windows, SSL.com eSigner)
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNING == 'true'
+        uses: sslcom/esigner-codesign@v1.3.2
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/${{ env.BIN }}
+          override: true
+          malware_block: false
+          environment_name: PROD
+
+      - name: Verify signature and smoke test signed binary (Windows)
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature $env:BIN
+          Write-Output "$($sig.Status): $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "signature status: $($sig.Status)" }
+          node scripts/smoke-bin.mjs $env:BIN
+
+      # ------------------------------------------------------------- checksum
+      # After signing, which changes the file.
+      - name: Checksum
+        run: |
+          node -e "
+            const { createHash } = require('crypto');
+            const { readFileSync, writeFileSync } = require('fs');
+            const { basename } = require('path');
+            const file = process.env.BIN;
+            const hash = createHash('sha256').update(readFileSync(file)).digest('hex');
+            writeFileSync(file + '.sha256', hash + '  ' + basename(file) + '\n');
+            console.log(hash + '  ' + basename(file));
+          "
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moonsurf-server-${{ matrix.target }}
+          path: |
+            ${{ env.BIN }}
+            ${{ env.BIN }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: moonsurf-server-*
+          path: dist-bin
+          merge-multiple: true
+
+      - name: Combined SHA256SUMS
+        working-directory: dist-bin
+        run: |
+          cat ./*.sha256 | sort -k2 > SHA256SUMS
+          rm ./*.sha256
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 4
+
+      - name: Create release
+        working-directory: dist-bin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Moonsurf Browser Control $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag \
+            moonsurf-server-* SHA256SUMS

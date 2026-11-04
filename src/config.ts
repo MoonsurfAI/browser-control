@@ -56,6 +56,10 @@ export interface ServerConfig {
         headlessDefault: boolean;
         defaultMode: 'chrome' | 'testing' | 'chromium';
         maxInstances: number;
+        // MOONSURF_BROWSER_LAUNCH (default on). Off in Moonsurf Desktop: the
+        // server never starts or stops a browser (browser_instance new/close,
+        // task auto-launch, autostart profiles); people connect their own Chrome.
+        launchEnabled: boolean;
     };
 
     // Logging
@@ -91,6 +95,15 @@ export interface ServerConfig {
 function parseBoolean(value: string | undefined, defaultValue: boolean): boolean {
     if (value === undefined) return defaultValue;
     return value.toLowerCase() === 'true' || value === '1';
+}
+
+/** on/off switch: off, false, 0 and no turn it off; anything else (or unset) keeps the default. */
+function parseOnOff(value: string | undefined, defaultValue: boolean): boolean {
+    if (value === undefined || value.trim() === '') return defaultValue;
+    const v = value.trim().toLowerCase();
+    if (['off', 'false', '0', 'no'].includes(v)) return false;
+    if (['on', 'true', '1', 'yes'].includes(v)) return true;
+    return defaultValue;
 }
 
 function parseNumber(value: string | undefined, defaultValue: number): number {
@@ -160,6 +173,7 @@ export function loadConfig(): ServerConfig {
             // least 1 so a typo'd MAX_BROWSER_INSTANCES=0 cannot make every
             // launch fail with MAX_INSTANCES_REACHED.
             maxInstances: Math.max(1, parseNumber(process.env.MAX_BROWSER_INSTANCES, 3)),
+            launchEnabled: parseOnOff(process.env.MOONSURF_BROWSER_LAUNCH, true),
         },
 
         // Logging
@@ -283,6 +297,7 @@ export function printConfigSummary(config: ServerConfig): void {
     console.error(`[Config]   Rate Limit: ${config.rateLimit.enabled ? 'ENABLED' : 'disabled'} (max: ${config.rateLimit.maxCallsPerMinute}/min)`);
     console.error(`[Config]   Headless Default: ${config.browser.headlessDefault}`);
     console.error(`[Config]   Max Browser Instances: ${config.browser.maxInstances}`);
+    console.error(`[Config]   Browser Launch: ${config.browser.launchEnabled ? 'on' : 'off (MOONSURF_BROWSER_LAUNCH=off: own Chrome only)'}`);
     console.error(`[Config]   Tasks: ${config.tasks.enabled ? 'ENABLED' : 'disabled'} (port: ${config.tasks.wsPort}, timeout: ${config.tasks.commandTimeout}ms, auto-launch profile: ${config.tasks.autoLaunchProfile})`);
     console.error(`[Config]   Self-Healing: ${config.selfHealing.enabled ? 'ENABLED' : 'disabled'} (model: ${config.selfHealing.openRouterModel}, attempts: ${config.selfHealing.maxAttempts})`);
 

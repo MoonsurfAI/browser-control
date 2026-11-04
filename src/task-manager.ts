@@ -216,6 +216,13 @@ class TaskManager extends EventEmitter {
             return { instanceId: running, profile };
         }
 
+        if (!getConfig().browser.launchEnabled) {
+            return {
+                error: `No running browser for profile "${profile}". This server does not start browsers (MOONSURF_BROWSER_LAUNCH=off).`,
+                code: 'PROFILE_NOT_RUNNING',
+            };
+        }
+
         if (!getConfig().tasks.autoLaunchProfile) {
             return {
                 error: `No running browser for profile "${profile}" and auto-launch is disabled (TASKS_AUTO_LAUNCH_PROFILE=false).`,

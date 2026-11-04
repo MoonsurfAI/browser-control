@@ -254,6 +254,51 @@ Path to Chrome extension directory. For development with local extension.
 | Type | Directory path |
 | Example | `EXTENSION_PATH=../chrome-extension/dist` |
 
+### MOONSURF_BROWSER_LAUNCH
+
+Whether the server may start and stop browsers. `off` is for running next to the person's own Chrome (Moonsurf Desktop runs the server this way):
+
+- `browser_instance` with `action: "new"` or `"close"` answers, as a tool error, "Moonsurf Desktop uses your own Chrome. Open Chrome to connect it.";
+- a task for a profile with no connected browser fails with `PROFILE_NOT_RUNNING` instead of launching one (`TASKS_AUTO_LAUNCH_PROFILE` is ignored);
+- autostart profiles (`MOONSURF_AUTOSTART_PROFILES` and profiles marked `autostart`) are not provisioned, and the startup sweep that kills orphaned managed browsers does not run.
+
+`list`, `profiles`, `profile_create` and `profile_delete` keep working.
+
+| Property | Value |
+|----------|-------|
+| Default | `on` |
+| Type | `on` / `off` (also `true`/`false`, `1`/`0`) |
+| Example | `MOONSURF_BROWSER_LAUNCH=off` |
+
+## stdio bridge (`moonsurf --stdio`)
+
+### MOONSURF_PORT
+
+Port of the local server the bridge forwards to (`http://localhost:<port>/mcp`).
+
+| Property | Value |
+|----------|-------|
+| Default | `3300` |
+| Type | Number |
+
+### MOONSURF_TOKEN
+
+Token the bridge sends as `Authorization: Bearer`. When unset, the bridge reads `"token"` from the JSON file at `MOONSURF_SETTINGS`, or else from Moonsurf Desktop's settings file: `%APPDATA%\ai.moonsurf.desktop\settings.json` (Windows), `~/Library/Application Support/ai.moonsurf.desktop/settings.json` (macOS), `${XDG_CONFIG_HOME:-~/.config}/ai.moonsurf.desktop/settings.json` (Linux). The file is read again for every request.
+
+| Property | Value |
+|----------|-------|
+| Default | (none) |
+| Type | String |
+
+### MOONSURF_SETTINGS
+
+Path to a JSON file of the form `{"token": "..."}` to read the bridge token from.
+
+| Property | Value |
+|----------|-------|
+| Default | Moonsurf Desktop's `settings.json` (see above) |
+| Type | File path |
+
 ## Logging
 
 ### LOG_LEVEL

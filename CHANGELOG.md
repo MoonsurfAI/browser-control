@@ -2,7 +2,22 @@
 
 This changelog documents major version releases only.
 
-## [Unreleased]
+## [2.2.0] - Unreleased
+
+The release Moonsurf Desktop ships inside (plan 2026-11-04-moonsurf-desktop-local, slices S1 to S3).
+
+### Added
+
+- **Streamable HTTP at `/mcp`** (`src/streamable-http-transport.ts`), the current MCP transport, next to `/sse` + `/message` (unchanged). One JSON-RPC message or a batch per `POST`, answered as `application/json`; `202` for notifications; `Mcp-Session-Id` minted on `initialize` and required afterwards (`400` without, `404` for an unknown session); `DELETE /mcp` ends a session; `GET /mcp` is `405`. `MCP-Protocol-Version` is checked (`400` when unsupported, `2025-03-26` assumed when absent). Token-protected like the other MCP paths. Protocol revisions 2024-11-05 to 2025-11-25 are negotiated on every transport (previously always 2024-11-05).
+- **`moonsurf --stdio`** (`src/stdio-bridge.ts`): a stdio MCP server that forwards to `/mcp` with the token from `MOONSURF_TOKEN`, `MOONSURF_SETTINGS` or Moonsurf Desktop's `settings.json`. With no server running it answers `initialize` and `tools/list` itself and every tool call with "Moonsurf isn't running. Open Moonsurf Desktop."; it connects, and re-initializes, when the server (re)starts.
+- **`MOONSURF_BROWSER_LAUNCH`** (default `on`). `off`: `browser_instance` `new`/`close` answer "Moonsurf Desktop uses your own Chrome. Open Chrome to connect it.", no task auto-launch, no autostart provisioning.
+- **Single executable** per platform: `npm run build:bin` (`scripts/build-sea.mjs`: esbuild, Node SEA, postject) writes `bin/moonsurf-server-<target triple>[.exe]` and `bin/SHA256SUMS`, with the skill embedded for `--install-skill`. `npm run smoke:bin` tests it. `.github/workflows/binaries.yml` builds, signs (when configured) and releases the four binaries; `build/entitlements.mac.plist` for the hardened runtime.
+- `/info` lists the `/mcp` endpoint; `/health` reports `mcpSessions`.
+
+### Changed
+
+- One version number: `src/version.ts` is generated from `package.json` at build time and used by `/health`, `/info`, the MCP `serverInfo` and `--version` (which printed `v1.0.3`, and now prints to stdout).
+- Server modules are loaded only when the server starts, so `--version`, `--stdio` and the skill commands start nothing.
 
 ### Security
 

@@ -137,8 +137,9 @@ describe('guard mode', () => {
 // Integration: real server processes
 // ============================================================================
 
-const LOCAL = { port: 3380, wsStart: 3381, wsEnd: 3384, tasks: 3480 };
-const REMOTE = { port: 3370, wsStart: 3371, wsEnd: 3374, tasks: 3470 };
+// Spare ports outside 3300-3400, which a real Moonsurf server may be using.
+const LOCAL = { port: 3280, wsStart: 3281, wsEnd: 3284, tasks: 3480 };
+const REMOTE = { port: 3270, wsStart: 3271, wsEnd: 3274, tasks: 3470 };
 const children = [];
 const homes = [];
 

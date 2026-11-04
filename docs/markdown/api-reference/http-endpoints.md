@@ -86,6 +86,24 @@ curl http://localhost:3300/info
 
 ## MCP Endpoints
 
+### POST /mcp (Streamable HTTP)
+
+The current MCP transport (protocol revisions 2025-03-26 to 2025-11-25). Requires authentication when `AUTH_ENABLED=true`.
+
+```bash
+curl -i -X POST http://localhost:3300/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+```
+
+- The body is one JSON-RPC message or a batch. Requests are answered with `application/json` (a batch with an array); a body of only notifications gets `202` and no body.
+- `initialize` answers with an `Mcp-Session-Id` header. Send it, and `MCP-Protocol-Version: <negotiated version>`, on every later request.
+- Without a session: `400`. Unknown or ended session (for example after a server restart): `404`; send `initialize` again.
+- Unsupported `MCP-Protocol-Version`: `400`. Missing: `2025-03-26` is assumed.
+- `DELETE /mcp` with `Mcp-Session-Id` ends the session (`204`). `GET /mcp` answers `405`: the server sends no server-initiated messages.
+
 ### GET /sse
 
 Establish SSE connection for MCP protocol. **Authentication required** (when enabled).

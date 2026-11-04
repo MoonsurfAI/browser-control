@@ -10,6 +10,7 @@ import { instanceManager } from './instance-manager.js';
 import { getConfig } from './config.js';
 import { checkUpgrade, logRefusal } from './local-guard.js';
 import type { ExtensionMessage, HelloMessage } from './types.js';
+import { VERSION } from './version.js';
 
 const servers = new Map<number, WebSocketServer>();
 
@@ -81,7 +82,7 @@ function setupWebSocketHandlers(wss: WebSocketServer, port: number): void {
                         ws.send(JSON.stringify({
                             type: 'welcome',
                             instanceId,
-                            serverVersion: '2.1.0',
+                            serverVersion: VERSION,
                         }));
                     } else {
                         console.error(`[WebSocket:${port}] Unknown instance ${instanceId}`);

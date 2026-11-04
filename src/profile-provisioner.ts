@@ -17,6 +17,7 @@ import { browserLauncher, killChromiumByUserDataDir } from './browser-launcher.j
 import type { InstanceExitEvent, KillOutcome } from './browser-launcher.js';
 import { profileManager } from './profile-manager.js';
 import { CodedError } from './types.js';
+import { getConfig } from './config.js';
 
 const DISPLAY_WAIT_TIMEOUT_MS = 60000;
 const DISPLAY_POLL_INTERVAL_MS = 1000;
@@ -52,6 +53,14 @@ class ProfileProvisioner {
             return;
         }
         this.started = true;
+
+        // MOONSURF_BROWSER_LAUNCH=off (Moonsurf Desktop): the person's own
+        // Chrome is the only browser. Skip everything, including the legacy
+        // adoption, which kills browsers using the old profile folder.
+        if (!getConfig().browser.launchEnabled) {
+            console.error('[Provisioner] Browser launch is off (MOONSURF_BROWSER_LAUNCH=off); not provisioning profiles');
+            return;
+        }
 
         await this.adoptLegacyProfile();
 

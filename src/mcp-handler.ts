@@ -18,6 +18,8 @@ import { profileManager } from './profile-manager.js';
 import { taskManager } from './task-manager.js';
 import { CodedError } from './types.js';
 import type { DownloadState, ManagedProfileStatus } from './types.js';
+import { getConfig } from './config.js';
+import { initializeResult, BROWSER_LAUNCH_OFF_MESSAGE } from './mcp-protocol.js';
 
 interface MCPRequest {
     jsonrpc: '2.0';
@@ -32,13 +34,6 @@ interface MCPResponse {
     result?: unknown;
     error?: { code: number; message: string };
 }
-
-const SERVER_INFO = {
-    name: 'moonsurf-mcp',
-    version: '2.1.0',
-};
-
-const PROTOCOL_VERSION = '2024-11-05';
 
 export function getMCPToolsList() {
     return toolDefinitions;
@@ -130,13 +125,7 @@ export async function handleMCPRequest(request: MCPRequest): Promise<MCPResponse
                 return {
                     jsonrpc: '2.0',
                     id,
-                    result: {
-                        protocolVersion: PROTOCOL_VERSION,
-                        serverInfo: SERVER_INFO,
-                        capabilities: {
-                            tools: {},
-                        },
-                    },
+                    result: initializeResult(params),
                 };
 
             case 'initialized':
@@ -250,6 +239,19 @@ async function executeOriginalTool(
     name: string,
     args: Record<string, unknown>
 ): Promise<MCPResponse> {
+    // D3: Moonsurf Desktop drives the person's own Chrome and never starts or
+    // stops browsers. Answered as a tool error the AI can relay, not a crash.
+    if ((name === 'browser_instance_new' || name === 'browser_instance_close') && !getConfig().browser.launchEnabled) {
+        return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+                content: [{ type: 'text', text: BROWSER_LAUNCH_OFF_MESSAGE }],
+                isError: true,
+            },
+        };
+    }
+
     // Server-side tools (handled locally)
     switch (name) {
         case 'browser_instance_list':

@@ -501,6 +501,11 @@ class BrowserLauncher {
      * parallel launch requests safe.
      */
     async launch(options: LaunchOptions = {}): Promise<LaunchResult> {
+        // Last line of defence for MOONSURF_BROWSER_LAUNCH=off; the callers
+        // (MCP handler, task auto-launch, provisioner) check it first.
+        if (!getConfig().browser.launchEnabled) {
+            throw new CodedError('BROWSER_LAUNCH_OFF', 'This server does not start browsers (MOONSURF_BROWSER_LAUNCH=off).');
+        }
         const result = this.launchQueue.then(
             () => this.launchInternal(options),
             () => this.launchInternal(options),

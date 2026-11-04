@@ -6,7 +6,7 @@
  * - Token-based authentication
  * - CORS configuration for cross-origin requests
  * - Rate limiting for abuse prevention
- * - SSE endpoint for MCP clients
+ * - Streamable HTTP endpoint (/mcp) and the older SSE endpoint (/sse) for MCP clients
  */
 
 import { createServer as createHttpServer, IncomingMessage, ServerResponse, Server } from 'http';
@@ -20,6 +20,8 @@ import { getConfig, printConfigSummary, validateConfig, ServerConfig } from './c
 import { taskManager } from './task-manager.js';
 import { getTaskWebSocketUrl } from './task-websocket-server.js';
 import { checkHttp, describeLocalGuard, logRefusal } from './local-guard.js';
+import { handleStreamableHttp, getStreamableSessionCount, MCP_PATH } from './streamable-http-transport.js';
+import { VERSION } from './version.js';
 import type { RegistrationRequest, Task, TaskSubmitMessage, TaskStatus } from './types.js';
 
 interface SSEClient {
@@ -122,8 +124,9 @@ function getCorsHeaders(config: ServerConfig, origin?: string): Record<string, s
         : config.cors.origins.includes(origin || '') ? origin : config.cors.origins[0];
 
     headers['Access-Control-Allow-Origin'] = allowedOrigin || '*';
-    headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, DELETE, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version';
+    headers['Access-Control-Expose-Headers'] = 'Mcp-Session-Id';
 
     if (config.cors.credentials) {
         headers['Access-Control-Allow-Credentials'] = 'true';
@@ -315,10 +318,11 @@ function createRequestHandler(config: ServerConfig) {
         if (url.pathname === '/health' && req.method === 'GET') {
             sendJson(res, 200, {
                 status: 'ok',
-                version: '2.1.0',
+                version: VERSION,
                 build: BUILD_ID,
                 connectedInstances: instanceManager.getConnectedInstances().length,
                 sseClients: sseClients.size,
+                mcpSessions: getStreamableSessionCount(),
                 auth: config.auth.enabled ? 'enabled' : 'disabled',
                 authTokens: config.auth.tokens.length,
                 tls: config.tls.enabled ? 'enabled' : 'disabled',
@@ -332,9 +336,10 @@ function createRequestHandler(config: ServerConfig) {
         if (url.pathname === '/info' && req.method === 'GET') {
             sendJson(res, 200, {
                 name: 'moonsurf-mcp',
-                version: '2.1.0',
+                version: VERSION,
                 build: BUILD_ID,
                 endpoints: {
+                    mcp: `${baseUrl}${MCP_PATH}`,
                     sse: `${baseUrl}/sse`,
                     message: `${baseUrl}/message`,
                     register: `${baseUrl}/register`,
@@ -363,7 +368,7 @@ function createRequestHandler(config: ServerConfig) {
         // on the same host as the server and has no way to be handed a token, so
         // with auth enabled it could never register and every browser tool would
         // fail with "No connected browser instances".
-        const protectedPaths = ['/sse', '/message', '/register', '/instances', '/tasks', '/api'];
+        const protectedPaths = [MCP_PATH, '/sse', '/message', '/register', '/instances', '/tasks', '/api'];
         const isLocalExtensionRegistration = url.pathname === '/register' && isLoopbackRequest(req);
         if (!isLocalExtensionRegistration && protectedPaths.some(p => url.pathname.startsWith(p))) {
             if (!isAuthenticated(config, req, url)) {
@@ -373,7 +378,14 @@ function createRequestHandler(config: ServerConfig) {
             }
         }
 
-        // SSE endpoint for MCP clients
+        // Streamable HTTP endpoint for MCP clients (POST, DELETE; GET is 405)
+        if (url.pathname === MCP_PATH) {
+            auditLog(config, 'MCP_HTTP', { method: req.method, ip: clientIP });
+            await handleStreamableHttp(req, res, getCorsHeaders(config, origin));
+            return;
+        }
+
+        // SSE endpoint for MCP clients (HTTP+SSE transport, 2024-11-05)
         if (url.pathname === '/sse' && req.method === 'GET') {
             const sessionId = crypto.randomUUID();
 
@@ -759,6 +771,7 @@ export function startHttpServer(): void {
         const baseUrl = getServerBaseUrl(config);
 
         console.error(`[HTTP] Server listening on ${config.host}:${config.port}`);
+        console.error(`[HTTP] MCP endpoint: ${baseUrl}${MCP_PATH}`);
         console.error(`[HTTP] MCP SSE endpoint: ${baseUrl}/sse`);
         console.error(`[HTTP] Extension registration: ${baseUrl}/register`);
         console.error(`[HTTP] Health check: ${baseUrl}/health`);

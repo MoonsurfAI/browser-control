@@ -43,3 +43,10 @@ temp/
 
 # Chrome profiles created by Moonsurf
 .moonsurf/
+
+# Generated from package.json by scripts/gen-version.mjs (prebuild)
+src/version.ts
+
+# Single-executable builds (npm run build:bin)
+bin/
+build/sea/

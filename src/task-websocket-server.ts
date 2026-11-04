@@ -11,6 +11,7 @@ import { randomUUID } from 'crypto';
 import { taskManager } from './task-manager.js';
 import { getConfig } from './config.js';
 import { checkUpgrade, logRefusal } from './local-guard.js';
+import { VERSION } from './version.js';
 import type {
     Task,
     TaskStatus,
@@ -132,7 +133,7 @@ function setupEventHandlers(wss: WebSocketServer): void {
         const welcomeMsg: WelcomeMessage = {
             type: 'welcome',
             sessionId,
-            serverVersion: '2.1.0',
+            serverVersion: VERSION,
         };
         sendMessage(ws, welcomeMsg);
 
