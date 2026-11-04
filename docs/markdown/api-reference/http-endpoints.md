@@ -211,6 +211,21 @@ curl -X POST "http://localhost:3300/message?sessionId=abc123" \
 | `prompts/list` | List prompts (empty) |
 | `initialize` | Initialize MCP session |
 
+### GET /clients
+
+The MCP clients that have talked to this server since it started, most recent first. Identity comes from the client itself: `params.clientInfo` on `initialize`, or `_meta["io.modelcontextprotocol/clientInfo"]` on 2026-07-28 requests. Requires the token when auth is enabled. Nothing is stored across restarts; at most 50 clients are kept.
+
+```json
+{
+  "clients": [
+    { "name": "claude-ai", "version": "0.14.2", "transport": "stdio-bridge", "firstSeen": 1793760000000, "lastSeen": 1793760123456 },
+    { "name": "claude-code", "version": "2.3.1", "transport": "mcp", "firstSeen": 1793759000000, "lastSeen": 1793759999999 }
+  ]
+}
+```
+
+`transport` is `mcp` (Streamable HTTP), `sse` (HTTP+SSE) or `stdio-bridge` (requests forwarded by `moonsurf --stdio`, which adds the `X-Moonsurf-Bridge: stdio` header). Names and versions in this example are illustrative.
+
 ## Browser Instance Management
 
 ### POST /register

@@ -279,6 +279,23 @@ describe('same answers over /mcp, /sse and --stdio', () => {
         assert.equal(info.json.version, VERSION);
         assert.match(info.json.endpoints.mcp, /\/mcp$/);
     });
+
+    test('/clients lists the client on each transport, behind the token', async () => {
+        const denied = await request(MAIN.port, { path: '/clients' });
+        assert.equal(denied.status, 401);
+
+        const seen = await request(MAIN.port, { path: '/clients', headers: BEARER });
+        assert.equal(seen.status, 200);
+        const byTransport = new Map(seen.json.clients
+            .filter(c => c.name === 'transport-test')
+            .map(c => [c.transport, c]));
+        for (const transport of ['mcp', 'sse', 'stdio-bridge']) {
+            const client = byTransport.get(transport);
+            assert.ok(client, `expected transport-test over ${transport}`);
+            assert.equal(client.version, '1');
+            assert.ok(client.lastSeen >= client.firstSeen);
+        }
+    });
 });
 
 describe('/mcp transport rules', () => {

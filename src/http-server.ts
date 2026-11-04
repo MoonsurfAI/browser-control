@@ -20,6 +20,7 @@ import { getConfig, printConfigSummary, validateConfig, ServerConfig } from './c
 import { taskManager } from './task-manager.js';
 import { getTaskWebSocketUrl } from './task-websocket-server.js';
 import { checkHttp, describeLocalGuard, logRefusal } from './local-guard.js';
+import { listClients, recordClient, transportFor } from './client-registry.js';
 import { handleStreamableHttp, getStreamableSessionCount, MCP_PATH } from './streamable-http-transport.js';
 import { VERSION } from './version.js';
 import type { RegistrationRequest, Task, TaskSubmitMessage, TaskStatus } from './types.js';
@@ -368,7 +369,7 @@ function createRequestHandler(config: ServerConfig) {
         // on the same host as the server and has no way to be handed a token, so
         // with auth enabled it could never register and every browser tool would
         // fail with "No connected browser instances".
-        const protectedPaths = [MCP_PATH, '/sse', '/message', '/register', '/instances', '/tasks', '/api'];
+        const protectedPaths = [MCP_PATH, '/sse', '/message', '/register', '/instances', '/clients', '/tasks', '/api'];
         const isLocalExtensionRegistration = url.pathname === '/register' && isLoopbackRequest(req);
         if (!isLocalExtensionRegistration && protectedPaths.some(p => url.pathname.startsWith(p))) {
             if (!isAuthenticated(config, req, url)) {
@@ -439,6 +440,9 @@ function createRequestHandler(config: ServerConfig) {
                 const request = JSON.parse(body);
 
                 console.error(`[MCP] Request: ${request.method}`);
+                if (request?.method === 'initialize') {
+                    recordClient(request.params?.clientInfo, transportFor(req, 'sse'));
+                }
                 auditLog(config, 'MCP_REQUEST', {
                     sessionId,
                     method: request.method,
@@ -494,6 +498,13 @@ function createRequestHandler(config: ServerConfig) {
                 console.error('[HTTP] Registration error:', error);
                 sendError(res, 400, 'Invalid request', config, origin);
             }
+            return;
+        }
+
+        // MCP clients seen since the server started (Moonsurf Desktop uses
+        // this to tell when an AI app it connected has started calling).
+        if (url.pathname === '/clients' && req.method === 'GET') {
+            sendJson(res, 200, { clients: listClients() }, config, origin);
             return;
         }
 

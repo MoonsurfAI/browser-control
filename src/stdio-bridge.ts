@@ -187,6 +187,8 @@ export class StdioBridge {
         const headers: Record<string, string> = {
             'Content-Type': 'application/json',
             'Accept': 'application/json, text/event-stream',
+            // Lets /clients show this traffic as coming through the bridge.
+            'X-Moonsurf-Bridge': 'stdio',
             ...options.headers,
         };
         const token = resolveToken();

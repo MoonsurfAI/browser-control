@@ -42,6 +42,7 @@
 import { randomUUID } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { handleMCPRequest } from './mcp-handler.js';
+import { recordClient, transportFor } from './client-registry.js';
 import { toolDefinitions, actionToToolMap } from './tool-definitions.js';
 import {
     DEFAULT_HTTP_PROTOCOL_VERSION,
@@ -51,6 +52,7 @@ import {
     ERROR_METHOD_NOT_FOUND,
     ERROR_PARSE,
     LEGACY_PROTOCOL_VERSIONS,
+    META_CLIENT_INFO,
     METHODS_WITH_NAME_HEADER,
     decodeHeaderValue,
     discoverResult,
@@ -228,7 +230,7 @@ export async function handleStreamableHttp(
             send(res, 400, rpcError(ERROR_INVALID_REQUEST, 'Invalid Request: initialize must not be part of a batch'), corsHeaders);
             return;
         }
-        await handleInitialize(initialize as { id: string | number; method: string; params?: Record<string, unknown> }, res, corsHeaders);
+        await handleInitialize(req, initialize as { id: string | number; method: string; params?: Record<string, unknown> }, res, corsHeaders);
         return;
     }
 
@@ -328,6 +330,8 @@ async function handleModern(
     }
 
     console.error(`[MCP-HTTP] Request (2026-07-28): ${message.method}`);
+    const meta = (message.params as Record<string, unknown> | undefined)?._meta as Record<string, unknown> | undefined;
+    recordClient(meta?.[META_CLIENT_INFO], transportFor(req, 'mcp'));
     const answer = await serveModernRequest(message);
     send(res, answer.status, answer.body, corsHeaders);
 }
@@ -444,12 +448,14 @@ async function handleLegacy(
 }
 
 async function handleInitialize(
+    req: IncomingMessage,
     request: { id: string | number; method: string; params?: Record<string, unknown> },
     res: ServerResponse,
     corsHeaders: ExtraHeaders,
 ): Promise<void> {
     const now = Date.now();
     pruneSessions(now);
+    recordClient(request.params?.clientInfo, transportFor(req, 'mcp'), now);
 
     const response = await handleMCPRequest({
         jsonrpc: '2.0',

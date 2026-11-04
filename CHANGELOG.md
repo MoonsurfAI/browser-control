@@ -16,6 +16,7 @@ The release Moonsurf Desktop ships inside (plan 2026-11-04-moonsurf-desktop-loca
 - **`MOONSURF_BROWSER_LAUNCH`** (default `on`). `off`: `browser_instance` `new`/`close` answer "Moonsurf Desktop uses your own Chrome. Open Chrome to connect it.", no task auto-launch, no autostart provisioning.
 - **Single executable** per platform: `npm run build:bin` (`scripts/build-sea.mjs`: esbuild, Node SEA, postject) writes `bin/moonsurf-server-<target triple>[.exe]` and `bin/SHA256SUMS`, with the skill embedded for `--install-skill`. `npm run smoke:bin` tests it. `.github/workflows/binaries.yml` builds, signs (when configured) and releases the four binaries; `build/entitlements.mac.plist` for the hardened runtime.
 - `/info` lists the `/mcp` endpoint; `/health` reports `mcpSessions`.
+- **`GET /clients`** (token-protected): the MCP clients seen since the server started, from their own `clientInfo`, with `transport` (`mcp`, `sse` or `stdio-bridge`) and `firstSeen`/`lastSeen`. Moonsurf Desktop uses it to tell when an AI app it connected has started calling. The bridge marks its requests with `X-Moonsurf-Bridge: stdio`.
 
 ### Changed
 
