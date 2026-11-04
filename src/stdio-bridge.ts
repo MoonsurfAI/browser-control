@@ -17,14 +17,24 @@
  *            Linux    ${XDG_CONFIG_HOME:-~/.config}/ai.moonsurf.desktop/settings.json
  *          Read again on every request, so a reset token takes effect at once.
  *
- * While the server is not reachable the bridge answers on its own:
- * initialize with the same result the server gives, tools/list from the
- * static tool definitions, ping with {}, and every tools/call with a tool
- * error saying Moonsurf isn't running. Once the server answers, everything
- * is forwarded. The upstream session is opened lazily (replaying the client's
- * initialize) and opened again when the server forgets it (404 after a
- * restart). Notifications are forwarded when a session exists and never
- * answered.
+ * Dual-era on its stdio side, like the server (see mcp-protocol.ts):
+ * - Modern (2026-07-28) requests, those carrying
+ *   params._meta["io.modelcontextprotocol/protocolVersion"], are checked
+ *   (-32602 for missing _meta fields, -32022 for an unknown version) and
+ *   forwarded statelessly with the MCP-Protocol-Version, Mcp-Method and
+ *   Mcp-Name headers. A notifications/cancelled for one of them aborts its
+ *   HTTP request, which is how Streamable HTTP cancels, and nothing more is
+ *   written for it.
+ * - initialize starts the legacy mode: the client's initialize is forwarded,
+ *   and an upstream session is (re)opened lazily by replaying it whenever the
+ *   server has forgotten it (404 after a restart). Notifications are
+ *   forwarded when a session exists and never answered.
+ *
+ * While the server is not reachable the bridge answers on its own, in the
+ * client's era: server/discover and initialize with what the server would
+ * say, tools/list from the static tool definitions, ping with {}, and every
+ * tools/call with a tool error saying Moonsurf isn't running. Offline modern
+ * answers carry ttlMs 0, so a client re-asks once the server is up.
  *
  * This module must not import anything that starts the server.
  */
@@ -35,11 +45,22 @@ import { join } from 'path';
 import { createInterface } from 'readline';
 import { toolDefinitions } from './tool-definitions.js';
 import {
+    ERROR_INTERNAL,
+    ERROR_METHOD_NOT_FOUND,
+    ERROR_PARSE,
+    METHODS_WITH_NAME_HEADER,
+    SERVER_NOT_RUNNING_MESSAGE,
+    discoverResult,
+    encodeHeaderValue,
     initializeResult,
     isJsonRpcNotification,
     isJsonRpcRequest,
+    isModernMessage,
+    metaProtocolVersion,
+    modernListToolsResult,
+    modernToolError,
     negotiateProtocolVersion,
-    SERVER_NOT_RUNNING_MESSAGE,
+    validateModernMeta,
     type JsonRpcMessage,
 } from './mcp-protocol.js';
 
@@ -92,13 +113,27 @@ export function resolveToken(env: NodeJS.ProcessEnv = process.env): string | und
 }
 
 type Id = string | number;
+type Request = JsonRpcMessage & { id: Id; method: string };
 
 class Unreachable extends Error {}
+class Cancelled extends Error {}
+class UpstreamRefused extends Error {
+    constructor(status: number) {
+        super(`Moonsurf server refused the bridge (HTTP ${status})`);
+    }
+}
 
 interface UpstreamAnswer {
     status: number;
     sessionId?: string;
     messages: JsonRpcMessage[];
+}
+
+interface PostOptions {
+    /** Send the legacy session headers. */
+    session?: boolean;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
 }
 
 /** Parses either a JSON body or an SSE stream of JSON-RPC messages. */
@@ -128,9 +163,11 @@ export class StdioBridge {
     /** The client's own initialize params, replayed whenever a new upstream session is needed. */
     private clientInitParams: Record<string, unknown> | undefined;
     private sessionPromise: Promise<void> | null = null;
-    /** The client's initialize while it is being forwarded; everything else waits for it. */
+    /** The client's initialize while it is being forwarded; legacy traffic waits for it. */
     private initializing: Promise<unknown> | null = null;
     private reachable: boolean | undefined;
+    /** Modern requests in flight, by JSON-RPC id, so notifications/cancelled can abort them. */
+    private readonly inFlight = new Map<Id, AbortController>();
 
     constructor(
         private readonly write: (message: unknown) => void,
@@ -146,26 +183,29 @@ export class StdioBridge {
         this.reachable = reachable;
     }
 
-    private async post(body: unknown, withSession: boolean): Promise<UpstreamAnswer> {
+    private async post(body: unknown, options: PostOptions = {}): Promise<UpstreamAnswer> {
         const headers: Record<string, string> = {
             'Content-Type': 'application/json',
             'Accept': 'application/json, text/event-stream',
+            ...options.headers,
         };
         const token = resolveToken();
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (withSession && this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
-        if (withSession && this.protocolVersion) headers['MCP-Protocol-Version'] = this.protocolVersion;
+        if (options.session && this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
+        if (options.session && this.protocolVersion) headers['MCP-Protocol-Version'] = this.protocolVersion;
 
         let response: Response;
+        let text: string;
         try {
-            response = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body) });
+            response = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal: options.signal });
+            text = await response.text();
         } catch (error) {
+            if (options.signal?.aborted) throw new Cancelled();
             this.setReachable(false);
             throw new Unreachable(error instanceof Error ? error.message : String(error));
         }
         this.setReachable(true);
 
-        const text = await response.text();
         let messages: JsonRpcMessage[] = [];
         try {
             messages = parseUpstreamBody(response.headers.get('content-type') || '', text);
@@ -177,6 +217,141 @@ export class StdioBridge {
             sessionId: response.headers.get('mcp-session-id') || undefined,
             messages,
         };
+    }
+
+    /** Handles one line from stdin. */
+    async handleLine(line: string): Promise<void> {
+        if (!line.trim()) return;
+        let message: unknown;
+        try {
+            message = JSON.parse(line);
+        } catch {
+            this.write({ jsonrpc: '2.0', id: null, error: { code: ERROR_PARSE, message: 'Parse error' } });
+            return;
+        }
+        // Batches over stdio are rare; handle each element and answer each request on its own line.
+        const messages = Array.isArray(message) ? message : [message];
+        await Promise.all(messages.map(m => this.handleMessage(m)));
+    }
+
+    async handleMessage(message: unknown): Promise<void> {
+        if (isJsonRpcNotification(message)) {
+            await this.handleNotification(message);
+            return;
+        }
+        if (!isJsonRpcRequest(message)) {
+            // A response from the client: the server never sends requests, so nothing to forward.
+            return;
+        }
+        if (message.method !== 'initialize' && isModernMessage(message)) {
+            await this.handleModern(message);
+            return;
+        }
+        await this.handleLegacy(message);
+    }
+
+    // -----------------------------------------------------------------------
+    // Modern (2026-07-28): stateless, one HTTP request per JSON-RPC request
+    // -----------------------------------------------------------------------
+
+    private async handleModern(message: Request): Promise<void> {
+        const metaError = validateModernMeta(message);
+        if (metaError) {
+            this.write({ jsonrpc: '2.0', id: message.id, error: metaError });
+            return;
+        }
+
+        const headers: Record<string, string> = {
+            'MCP-Protocol-Version': metaProtocolVersion(message) as string,
+            'Mcp-Method': message.method,
+        };
+        const nameField = METHODS_WITH_NAME_HEADER[message.method];
+        const nameValue = nameField ? message.params?.[nameField] : undefined;
+        if (typeof nameValue === 'string') {
+            headers['Mcp-Name'] = encodeHeaderValue(nameValue);
+        }
+
+        const controller = new AbortController();
+        this.inFlight.set(message.id, controller);
+        try {
+            const answer = await this.post(message, { headers, signal: controller.signal });
+            if (controller.signal.aborted) return;
+            const reply = answer.messages.find(m => m.id === message.id);
+            if (reply) {
+                this.write(reply);
+            } else if (answer.status === 401 || answer.status === 403) {
+                this.write(this.modernLocalAnswer(message, true));
+            } else {
+                this.write({
+                    jsonrpc: '2.0',
+                    id: message.id,
+                    error: { code: ERROR_INTERNAL, message: `Moonsurf server answered HTTP ${answer.status}` },
+                });
+            }
+        } catch (error) {
+            if (error instanceof Cancelled || controller.signal.aborted) return;
+            this.write(this.modernLocalAnswer(message, false));
+        } finally {
+            this.inFlight.delete(message.id);
+        }
+    }
+
+    /** Offline (or token refused) answers in 2026-07-28 shape. ttlMs 0: re-ask once the server is up. */
+    private modernLocalAnswer(message: Request, refused: boolean): unknown {
+        const text = refused ? TOKEN_REJECTED_MESSAGE : SERVER_NOT_RUNNING_MESSAGE;
+        switch (message.method) {
+            case 'server/discover':
+                return { jsonrpc: '2.0', id: message.id, result: discoverResult(0) };
+            case 'tools/list':
+                return { jsonrpc: '2.0', id: message.id, result: modernListToolsResult(toolDefinitions, 0) };
+            case 'tools/call':
+                return { jsonrpc: '2.0', id: message.id, result: modernToolError(text) };
+            default:
+                return refused
+                    ? { jsonrpc: '2.0', id: message.id, error: { code: ERROR_INTERNAL, message: text } }
+                    : { jsonrpc: '2.0', id: message.id, error: { code: ERROR_METHOD_NOT_FOUND, message: `Method not found: ${message.method}` } };
+        }
+    }
+
+    private async handleNotification(message: JsonRpcMessage & { method: string }): Promise<void> {
+        if (message.method === 'notifications/cancelled') {
+            const requestId = message.params?.requestId as Id | undefined;
+            const controller = requestId !== undefined ? this.inFlight.get(requestId) : undefined;
+            if (controller) {
+                // Streamable HTTP cancels by closing the request's stream.
+                controller.abort();
+                return;
+            }
+        }
+        if (isModernMessage(message)) {
+            // 2026-07-28 defines no other client notifications over HTTP.
+            return;
+        }
+        await this.forwardLegacyNotification(message);
+    }
+
+    // -----------------------------------------------------------------------
+    // Legacy (initialize-based): one upstream session
+    // -----------------------------------------------------------------------
+
+    private async handleLegacy(message: Request): Promise<void> {
+        try {
+            let reply: unknown;
+            if (message.method === 'initialize') {
+                const init = this.handleInitialize(message);
+                this.initializing = init;
+                try {
+                    reply = await init;
+                } finally {
+                    if (this.initializing === init) this.initializing = null;
+                }
+            } else {
+                reply = await this.forwardLegacyRequest(message);
+            }
+            this.write(reply);
+        } catch (error) {
+            this.write(this.legacyLocalAnswer(message, error));
+        }
     }
 
     /** Opens an upstream session by replaying the client's initialize. Concurrent callers share one attempt. */
@@ -201,9 +376,9 @@ export class StdioBridge {
             capabilities: {},
             clientInfo: { name: 'moonsurf-stdio-bridge', version: '1' },
         };
-        const answer = await this.post({ jsonrpc: '2.0', id: 'moonsurf-bridge-init', method: 'initialize', params }, false);
+        const answer = await this.post({ jsonrpc: '2.0', id: 'moonsurf-bridge-init', method: 'initialize', params });
         this.adoptSession(answer);
-        await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' }, true).catch(() => undefined);
+        await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' }, { session: true }).catch(() => undefined);
     }
 
     private adoptSession(answer: UpstreamAnswer): void {
@@ -219,56 +394,13 @@ export class StdioBridge {
         log(`Session ${this.sessionId} (protocol ${this.protocolVersion})`);
     }
 
-    /** Handles one line from stdin. */
-    async handleLine(line: string): Promise<void> {
-        if (!line.trim()) return;
-        let message: unknown;
-        try {
-            message = JSON.parse(line);
-        } catch {
-            this.write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
-            return;
-        }
-        // Batches over stdio are rare; handle each element and answer each request on its own line.
-        const messages = Array.isArray(message) ? message : [message];
-        await Promise.all(messages.map(m => this.handleMessage(m)));
-    }
-
-    async handleMessage(message: unknown): Promise<void> {
-        if (isJsonRpcNotification(message)) {
-            await this.forwardNotification(message);
-            return;
-        }
-        if (!isJsonRpcRequest(message)) {
-            // A response from the client: the server never sends requests, so nothing to forward.
-            return;
-        }
-        try {
-            let reply: unknown;
-            if (message.method === 'initialize') {
-                const init = this.handleInitialize(message);
-                this.initializing = init;
-                try {
-                    reply = await init;
-                } finally {
-                    if (this.initializing === init) this.initializing = null;
-                }
-            } else {
-                reply = await this.forwardRequest(message);
-            }
-            this.write(reply);
-        } catch (error) {
-            this.write(this.localAnswer(message, error));
-        }
-    }
-
-    private async handleInitialize(message: JsonRpcMessage & { id: Id }): Promise<unknown> {
+    private async handleInitialize(message: Request): Promise<unknown> {
         this.clientInitParams = message.params;
         // A client re-initializing gets a fresh upstream session too.
         this.sessionId = undefined;
         this.protocolVersion = undefined;
         try {
-            const answer = await this.post({ jsonrpc: '2.0', id: message.id, method: 'initialize', params: message.params }, false);
+            const answer = await this.post({ jsonrpc: '2.0', id: message.id, method: 'initialize', params: message.params });
             this.adoptSession(answer);
             const reply = answer.messages.find(m => m.id === message.id);
             if (reply) return reply;
@@ -281,10 +413,10 @@ export class StdioBridge {
         return { jsonrpc: '2.0', id: message.id, result: initializeResult(message.params) };
     }
 
-    private async forwardRequest(message: JsonRpcMessage & { id: Id; method: string }): Promise<unknown> {
+    private async forwardLegacyRequest(message: Request): Promise<unknown> {
         for (let attempt = 0; attempt < 2; attempt++) {
             await this.ensureSession();
-            const answer = await this.post(message, true);
+            const answer = await this.post(message, { session: true });
             if (answer.status === 404 || (answer.status === 400 && attempt === 0 && !answer.messages.some(m => m.id === message.id))) {
                 // The server restarted (session unknown) or lost track of us: start over once.
                 log(`Upstream session ended (HTTP ${answer.status}); opening a new one`);
@@ -299,24 +431,24 @@ export class StdioBridge {
             return {
                 jsonrpc: '2.0',
                 id: message.id,
-                error: { code: -32603, message: `Moonsurf server answered HTTP ${answer.status}` },
+                error: { code: ERROR_INTERNAL, message: `Moonsurf server answered HTTP ${answer.status}` },
             };
         }
-        return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Could not open a session with the Moonsurf server' } };
+        return { jsonrpc: '2.0', id: message.id, error: { code: ERROR_INTERNAL, message: 'Could not open a session with the Moonsurf server' } };
     }
 
-    private async forwardNotification(message: JsonRpcMessage): Promise<void> {
+    private async forwardLegacyNotification(message: JsonRpcMessage): Promise<void> {
         await this.waitForInitialize();
         if (!this.sessionId) return;
         try {
-            await this.post(message, true);
+            await this.post(message, { session: true });
         } catch {
             /* notifications get no answer either way */
         }
     }
 
-    /** What to answer when the server could not be used for this request. */
-    private localAnswer(message: JsonRpcMessage & { id: Id; method: string }, error: unknown): unknown {
+    /** What to answer a legacy request when the server could not be used for it. */
+    private legacyLocalAnswer(message: Request, error: unknown): unknown {
         const refused = error instanceof UpstreamRefused;
         if (!refused && !(error instanceof Unreachable)) {
             log(`Request ${message.method} failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -334,14 +466,8 @@ export class StdioBridge {
             case 'ping':
                 return { jsonrpc: '2.0', id: message.id, result: {} };
             default:
-                return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: text } };
+                return { jsonrpc: '2.0', id: message.id, error: { code: ERROR_INTERNAL, message: text } };
         }
-    }
-}
-
-class UpstreamRefused extends Error {
-    constructor(status: number) {
-        super(`Moonsurf server refused the bridge (HTTP ${status})`);
     }
 }
 

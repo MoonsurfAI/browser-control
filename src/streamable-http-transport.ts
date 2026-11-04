@@ -2,21 +2,38 @@
  * Streamable HTTP transport at /mcp (D6), next to the older HTTP+SSE
  * transport at /sse + /message. Both feed handleMCPRequest().
  *
- * Implements the initialize-based revisions 2025-03-26 to 2025-11-25:
- * - POST /mcp carries one JSON-RPC message or a batch (batches were part of
- *   2025-03-26 only, accepted for any version). Requests are answered with
- *   application/json; notifications and responses alone get 202 and no body.
- * - initialize mints an Mcp-Session-Id (response header). Every later request
- *   must carry it: missing -> 400, unknown or ended -> 404, so the client
- *   starts a new session (a server restart forgets every session).
- * - MCP-Protocol-Version must be a supported revision (400 otherwise); when
- *   absent, 2025-03-26 is assumed, as the spec allows.
- * - DELETE /mcp ends a session. GET /mcp answers 405: this server never sends
- *   server-initiated messages, so it offers no standalone SSE stream.
+ * Dual-era, as the 2026-07-28 specification defines it (basic/versioning,
+ * "Backward Compatibility"): the era is chosen per request.
  *
- * A 2026-07-28 ("modern") client sends no initialize and no session. It gets a
- * 400 whose body is a plain -32600 error rather than a modern error code,
- * which is the signal the spec tells dual-era clients to fall back on.
+ * Modern (2026-07-28), selected by a request whose params._meta carries
+ * io.modelcontextprotocol/protocolVersion (or, without one, by a
+ * non-legacy MCP-Protocol-Version header and no session):
+ * - stateless: no initialize, no session; an Mcp-Session-Id header is ignored;
+ * - one JSON-RPC request or notification per POST (no batches);
+ * - headers validated against the body (transports/streamable-http, "Server
+ *   Validation"): MCP-Protocol-Version and Mcp-Method on every request,
+ *   Mcp-Name on tools/call; missing or different -> 400 HeaderMismatch
+ *   (-32020);
+ * - required _meta fields missing -> 400 Invalid params (-32602);
+ * - an unknown version -> 400 UnsupportedProtocolVersionError (-32022) with
+ *   data.supported / data.requested;
+ * - server/discover, tools/list, tools/call; anything else -> 404 with
+ *   Method not found (-32601);
+ * - results carry resultType, _meta["io.modelcontextprotocol/serverInfo"],
+ *   and ttlMs/cacheScope where caching applies.
+ *
+ * Legacy (2025-03-26 to 2025-11-25), selected by initialize:
+ * - one JSON-RPC message or a batch per POST; notifications alone -> 202;
+ * - initialize mints an Mcp-Session-Id that every later request must carry:
+ *   missing -> 400, unknown or ended -> 404 (a server restart forgets them);
+ * - MCP-Protocol-Version must be a legacy revision (400 otherwise); absent
+ *   means 2025-03-26;
+ * - DELETE /mcp ends a session.
+ * The 400 for a missing session uses -32600, not a modern code, so a
+ * dual-era client that did not send modern _meta reads it as "legacy" and
+ * falls back to initialize, as the spec intends.
+ *
+ * GET /mcp answers 405 in both eras: this server sends nothing unprompted.
  *
  * Host/Origin checks (the local guard) and token auth run in http-server.ts
  * before this handler is reached.
@@ -25,13 +42,29 @@
 import { randomUUID } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { handleMCPRequest } from './mcp-handler.js';
+import { toolDefinitions, actionToToolMap } from './tool-definitions.js';
 import {
     DEFAULT_HTTP_PROTOCOL_VERSION,
-    SUPPORTED_PROTOCOL_VERSIONS,
+    ERROR_HEADER_MISMATCH,
+    ERROR_INVALID_PARAMS,
+    ERROR_INVALID_REQUEST,
+    ERROR_METHOD_NOT_FOUND,
+    ERROR_PARSE,
+    LEGACY_PROTOCOL_VERSIONS,
+    METHODS_WITH_NAME_HEADER,
+    decodeHeaderValue,
+    discoverResult,
     isJsonRpcNotification,
     isJsonRpcRequest,
-    isSupportedProtocolVersion,
+    isLegacyProtocolVersion,
+    isModernMessage,
+    metaProtocolVersion,
+    modernListToolsResult,
+    modernResult,
     negotiateProtocolVersion,
+    validateModernMeta,
+    type JsonRpcError,
+    type JsonRpcMessage,
 } from './mcp-protocol.js';
 
 export const MCP_PATH = '/mcp';
@@ -43,12 +76,18 @@ interface Session {
     lastSeen: number;
 }
 
-/** Sessions hold no resources, only an id; the cap stops a misbehaving client from growing the map forever. */
+/** Legacy sessions hold no resources, only an id; the cap stops a misbehaving client from growing the map forever. */
 const MAX_SESSIONS = 1000;
 const SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 const sessions = new Map<string, Session>();
+
+/** Consolidated tool names and the original per-action names, which tools/call also accepts. */
+const KNOWN_TOOL_NAMES = new Set<string>([
+    ...toolDefinitions.map(tool => tool.name),
+    ...Object.values(actionToToolMap).flatMap(actions => Object.values(actions)),
+]);
 
 export function getStreamableSessionCount(): number {
     return sessions.size;
@@ -74,6 +113,7 @@ function header(req: IncomingMessage, name: string): string | undefined {
 }
 
 type ExtraHeaders = Record<string, string>;
+type Id = string | number | null;
 
 function send(res: ServerResponse, status: number, body: unknown, extra: ExtraHeaders): void {
     if (body === undefined) {
@@ -85,7 +125,14 @@ function send(res: ServerResponse, status: number, body: unknown, extra: ExtraHe
     res.end(JSON.stringify(body));
 }
 
-function rpcError(code: number, message: string, id: string | number | null = null) {
+function errorResponse(error: JsonRpcError, id?: Id) {
+    // The schema makes `id` optional on error responses; leave it out when the request had none.
+    return id === undefined || id === null
+        ? { jsonrpc: '2.0', error }
+        : { jsonrpc: '2.0', id, error };
+}
+
+function rpcError(code: number, message: string, id: Id = null) {
     return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
@@ -137,17 +184,7 @@ export async function handleStreamableHttp(
     }
 
     if (method === 'DELETE') {
-        const sessionId = header(req, 'mcp-session-id');
-        if (!sessionId) {
-            send(res, 400, rpcError(-32600, 'Bad Request: Mcp-Session-Id header is required'), corsHeaders);
-            return;
-        }
-        if (!sessions.delete(sessionId)) {
-            send(res, 404, rpcError(-32001, 'Session not found'), corsHeaders);
-            return;
-        }
-        console.error(`[MCP-HTTP] Session ended: ${sessionId}`);
-        send(res, 204, undefined, corsHeaders);
+        handleDelete(req, res, corsHeaders);
         return;
     }
 
@@ -165,31 +202,204 @@ export async function handleStreamableHttp(
     try {
         parsed = JSON.parse(await readBody(req));
     } catch {
-        send(res, 400, rpcError(-32700, 'Parse error'), corsHeaders);
+        send(res, 400, rpcError(ERROR_PARSE, 'Parse error'), corsHeaders);
         return;
     }
 
     const isBatch = Array.isArray(parsed);
     const messages: unknown[] = isBatch ? parsed as unknown[] : [parsed];
     if (messages.length === 0 || messages.some(m => typeof m !== 'object' || m === null || Array.isArray(m))) {
-        send(res, 400, rpcError(-32600, 'Invalid Request'), corsHeaders);
+        send(res, 400, rpcError(ERROR_INVALID_REQUEST, 'Invalid Request'), corsHeaders);
+        return;
+    }
+
+    if (messages.some(isModernMessage)) {
+        if (isBatch) {
+            send(res, 400, rpcError(ERROR_INVALID_REQUEST, 'Invalid Request: a 2026-07-28 request must be the only message in its POST body'), corsHeaders);
+            return;
+        }
+        await handleModern(req, res, messages[0] as JsonRpcMessage, corsHeaders);
         return;
     }
 
     const initialize = messages.find(m => isJsonRpcRequest(m) && m.method === 'initialize');
     if (initialize) {
         if (messages.length > 1) {
-            send(res, 400, rpcError(-32600, 'Invalid Request: initialize must not be part of a batch'), corsHeaders);
+            send(res, 400, rpcError(ERROR_INVALID_REQUEST, 'Invalid Request: initialize must not be part of a batch'), corsHeaders);
             return;
         }
         await handleInitialize(initialize as { id: string | number; method: string; params?: Record<string, unknown> }, res, corsHeaders);
         return;
     }
 
-    // Everything else needs a session.
+    // Neither era is explicit: no modern _meta and no initialize. With no
+    // session and a non-legacy MCP-Protocol-Version header the client meant
+    // a modern request but left out the required _meta.
+    const versionHeader = header(req, 'mcp-protocol-version');
+    if (!isBatch && !header(req, 'mcp-session-id') && versionHeader !== undefined && !isLegacyProtocolVersion(versionHeader)) {
+        await handleModern(req, res, messages[0] as JsonRpcMessage, corsHeaders);
+        return;
+    }
+
+    await handleLegacy(req, res, messages, isBatch, corsHeaders);
+}
+
+// ---------------------------------------------------------------------------
+// Modern (2026-07-28)
+// ---------------------------------------------------------------------------
+
+function validateHeaders(req: IncomingMessage, message: JsonRpcMessage, bodyVersion: string): JsonRpcError | null {
+    const mismatch = (text: string): JsonRpcError => ({ code: ERROR_HEADER_MISMATCH, message: `Header mismatch: ${text}` });
+
+    const versionHeader = header(req, 'mcp-protocol-version');
+    if (versionHeader === undefined) return mismatch('MCP-Protocol-Version header is required');
+    if (versionHeader !== bodyVersion) {
+        return mismatch(`MCP-Protocol-Version header value '${versionHeader}' does not match body value '${bodyVersion}'`);
+    }
+
+    // Header requirements for notification POSTs are not defined by 2026-07-28.
+    if (!isJsonRpcRequest(message)) return null;
+
+    const methodHeader = header(req, 'mcp-method');
+    if (methodHeader === undefined) return mismatch('Mcp-Method header is required');
+    if (methodHeader !== message.method) {
+        return mismatch(`Mcp-Method header value '${methodHeader}' does not match body value '${message.method}'`);
+    }
+
+    const nameField = METHODS_WITH_NAME_HEADER[message.method];
+    if (nameField) {
+        const rawName = header(req, 'mcp-name');
+        if (rawName === undefined) return mismatch('Mcp-Name header is required');
+        const name = decodeHeaderValue(rawName);
+        if (name === null) return mismatch('Mcp-Name header value is not valid Base64');
+        const bodyName = message.params?.[nameField];
+        if (name !== bodyName) {
+            return mismatch(`Mcp-Name header value '${name}' does not match body value '${String(bodyName)}'`);
+        }
+    }
+
+    // Mcp-Param-* headers: none of our tools declares x-mcp-header, so
+    // there are none to recognize; unrecognized ones are ignored.
+    return null;
+}
+
+async function handleModern(
+    req: IncomingMessage,
+    res: ServerResponse,
+    message: JsonRpcMessage,
+    corsHeaders: ExtraHeaders,
+): Promise<void> {
+    const id = isJsonRpcRequest(message) ? message.id : undefined;
+    const fail = (status: number, error: JsonRpcError) => send(res, status, errorResponse(error, id), corsHeaders);
+
+    if (typeof message.method !== 'string') {
+        fail(400, { code: ERROR_INVALID_REQUEST, message: 'Invalid Request: clients must not send responses' });
+        return;
+    }
+
+    // Required _meta fields (protocol version, client capabilities). A
+    // missing one makes the request malformed; an unknown version gets
+    // UnsupportedProtocolVersionError. The version check runs after the
+    // header checks so a header naming a different version is a mismatch.
+    const bodyVersion = metaProtocolVersion(message);
+    const metaError = validateModernMeta(message);
+    if (metaError && metaError.code === ERROR_INVALID_PARAMS) {
+        fail(400, metaError);
+        return;
+    }
+
+    const headerError = validateHeaders(req, message, bodyVersion as string);
+    if (headerError) {
+        fail(400, headerError);
+        return;
+    }
+
+    if (metaError) {
+        fail(400, metaError);
+        return;
+    }
+
+    if (!isJsonRpcRequest(message)) {
+        // A notification: accepted, nothing to do (2026-07-28 defines no
+        // client-to-server notifications over Streamable HTTP).
+        console.error(`[MCP-HTTP] Notification (2026-07-28): ${message.method}`);
+        send(res, 202, undefined, corsHeaders);
+        return;
+    }
+
+    console.error(`[MCP-HTTP] Request (2026-07-28): ${message.method}`);
+    const answer = await serveModernRequest(message);
+    send(res, answer.status, answer.body, corsHeaders);
+}
+
+async function serveModernRequest(
+    message: JsonRpcMessage & { id: string | number; method: string },
+): Promise<{ status: number; body: unknown }> {
+    const { id } = message;
+    const ok = (result: unknown) => ({ status: 200, body: { jsonrpc: '2.0', id, result } });
+
+    switch (message.method) {
+        case 'server/discover':
+            return ok(discoverResult());
+
+        case 'tools/list': {
+            const legacy = await handleMCPRequest({ jsonrpc: '2.0', id, method: 'tools/list' });
+            return ok(modernListToolsResult((legacy.result as { tools: unknown }).tools));
+        }
+
+        case 'tools/call': {
+            const name = message.params?.name;
+            if (typeof name !== 'string' || !KNOWN_TOOL_NAMES.has(name)) {
+                return {
+                    status: 200,
+                    body: errorResponse({ code: ERROR_INVALID_PARAMS, message: `Unknown tool: ${String(name)}` }, id),
+                };
+            }
+            const { _meta: _ignored, ...params } = message.params ?? {};
+            const answer = await handleMCPRequest({ jsonrpc: '2.0', id, method: 'tools/call', params });
+            if (answer.error) {
+                return { status: 200, body: errorResponse(answer.error, id) };
+            }
+            return ok(modernResult(answer.result));
+        }
+
+        default:
+            // Includes initialize-era methods such as ping, which 2026-07-28 does not define.
+            return {
+                status: 404,
+                body: errorResponse({ code: ERROR_METHOD_NOT_FOUND, message: `Method not found: ${message.method}` }, id),
+            };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Legacy (initialize-based)
+// ---------------------------------------------------------------------------
+
+function handleDelete(req: IncomingMessage, res: ServerResponse, corsHeaders: ExtraHeaders): void {
     const sessionId = header(req, 'mcp-session-id');
     if (!sessionId) {
-        send(res, 400, rpcError(-32600, 'Bad Request: no session. Send initialize first, then the Mcp-Session-Id header it returns.'), corsHeaders);
+        send(res, 400, rpcError(ERROR_INVALID_REQUEST, 'Bad Request: Mcp-Session-Id header is required'), corsHeaders);
+        return;
+    }
+    if (!sessions.delete(sessionId)) {
+        send(res, 404, rpcError(-32001, 'Session not found'), corsHeaders);
+        return;
+    }
+    console.error(`[MCP-HTTP] Session ended: ${sessionId}`);
+    send(res, 204, undefined, corsHeaders);
+}
+
+async function handleLegacy(
+    req: IncomingMessage,
+    res: ServerResponse,
+    messages: unknown[],
+    isBatch: boolean,
+    corsHeaders: ExtraHeaders,
+): Promise<void> {
+    const sessionId = header(req, 'mcp-session-id');
+    if (!sessionId) {
+        send(res, 400, rpcError(ERROR_INVALID_REQUEST, 'Bad Request: no session. Send initialize first, then the Mcp-Session-Id header it returns.'), corsHeaders);
         return;
     }
     const session = sessions.get(sessionId);
@@ -198,10 +408,9 @@ export async function handleStreamableHttp(
         return;
     }
 
-    const versionHeader = header(req, 'mcp-protocol-version');
-    const protocolVersion = versionHeader ?? DEFAULT_HTTP_PROTOCOL_VERSION;
-    if (!isSupportedProtocolVersion(protocolVersion)) {
-        send(res, 400, rpcError(-32600, `Bad Request: unsupported MCP-Protocol-Version "${protocolVersion}". Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}`), corsHeaders);
+    const protocolVersion = header(req, 'mcp-protocol-version') ?? DEFAULT_HTTP_PROTOCOL_VERSION;
+    if (!isLegacyProtocolVersion(protocolVersion)) {
+        send(res, 400, rpcError(ERROR_INVALID_REQUEST, `Bad Request: unsupported MCP-Protocol-Version "${protocolVersion}" for an initialize session. Supported: ${LEGACY_PROTOCOL_VERSIONS.join(', ')}`), corsHeaders);
         return;
     }
 
@@ -260,3 +469,4 @@ async function handleInitialize(
 
     send(res, 200, response, { ...corsHeaders, 'Mcp-Session-Id': session.id });
 }
+

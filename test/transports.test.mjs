@@ -298,10 +298,13 @@ describe('/mcp transport rules', () => {
         assert.equal(res.status, 404);
     });
 
-    test('no session on a non-initialize request -> 400 without a modern error code', async () => {
-        const res = await request(MAIN.port, { method: 'POST', path: '/mcp', headers: { ...JSON_CT, ...BEARER, 'mcp-protocol-version': '2026-07-28' }, body: LIST });
+    test('no session and no modern _meta -> 400 without a modern error code (a dual-era client falls back to initialize)', async () => {
+        const res = await request(MAIN.port, { method: 'POST', path: '/mcp', headers: { ...JSON_CT, ...BEARER }, body: LIST });
         assert.equal(res.status, 400);
         assert.equal(res.json.error.code, -32600);
+        const legacyHeader = await request(MAIN.port, { method: 'POST', path: '/mcp', headers: { ...JSON_CT, ...BEARER, 'mcp-protocol-version': '2025-06-18' }, body: LIST });
+        assert.equal(legacyHeader.status, 400);
+        assert.equal(legacyHeader.json.error.code, -32600);
     });
 
     test('unsupported MCP-Protocol-Version -> 400; missing header is accepted', async () => {
@@ -454,5 +457,253 @@ describe('MOONSURF_BROWSER_LAUNCH=off', () => {
         const res = await request(LAUNCH_OFF.port, { method: 'POST', path: '/tasks', headers: { ...JSON_CT, ...BEARER }, body: { task_name: 't', task_intention: 't', profile: 'default', commands: [{ tool_name: 'sleep', intention: 'wait', args: { duration: 1 } }] } });
         assert.equal(res.status, 400, res.body);
         assert.match(res.json.error, /MOONSURF_BROWSER_LAUNCH=off|does not start browsers/);
+    });
+});
+
+// ============================================================================
+// 2026-07-28 (modern, stateless) alongside the initialize-based revisions
+// ============================================================================
+
+const MODERN = '2026-07-28';
+const ALL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const SERVER_INFO = { name: 'moonsurf-mcp', version: VERSION };
+
+function modern(id, method, params = {}, meta = {}) {
+    return {
+        jsonrpc: '2.0',
+        id,
+        method,
+        params: {
+            ...params,
+            _meta: {
+                'io.modelcontextprotocol/protocolVersion': MODERN,
+                'io.modelcontextprotocol/clientInfo': { name: 'transport-test', version: '1' },
+                'io.modelcontextprotocol/clientCapabilities': {},
+                ...meta,
+            },
+        },
+    };
+}
+
+/** The headers a conforming client mirrors from the body. */
+function modernHeaders(msg) {
+    const headers = {
+        ...JSON_CT,
+        ...BEARER,
+        'mcp-protocol-version': msg.params._meta['io.modelcontextprotocol/protocolVersion'],
+        'mcp-method': msg.method,
+    };
+    if (msg.method === 'tools/call') headers['mcp-name'] = msg.params.name;
+    return headers;
+}
+
+function postModern(port, msg, overrides = {}) {
+    const headers = { ...modernHeaders(msg), ...overrides };
+    for (const [k, v] of Object.entries(headers)) if (v === undefined) delete headers[k];
+    return request(port, { method: 'POST', path: '/mcp', headers, body: msg });
+}
+
+const M_DISCOVER = modern('d1', 'server/discover');
+const M_LIST = modern('l1', 'tools/list');
+const M_CALL = modern('c1', 'tools/call', { name: 'browser_instance', arguments: { action: 'list' } });
+
+describe('2026-07-28 over /mcp (stateless)', () => {
+    test('server/discover', async () => {
+        const res = await postModern(MAIN.port, M_DISCOVER);
+        assert.equal(res.status, 200, res.body);
+        assert.equal(res.headers['mcp-session-id'], undefined, 'no session is minted');
+        assert.deepEqual(res.json, {
+            jsonrpc: '2.0',
+            id: 'd1',
+            result: {
+                resultType: 'complete',
+                supportedVersions: ALL_VERSIONS,
+                capabilities: { tools: {} },
+                ttlMs: 300000,
+                cacheScope: 'public',
+                _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
+            },
+        });
+    });
+
+    test('tools/list and tools/call without a session give the legacy content in 2026-07-28 shape', async () => {
+        const legacy = await mcpSession(MAIN.port);
+        const legacyList = (await legacy.send(LIST)).json.result;
+        const legacyCall = (await legacy.send(CALL)).json.result;
+
+        const list = await postModern(MAIN.port, M_LIST);
+        assert.equal(list.status, 200, list.body);
+        assert.equal(list.headers['mcp-session-id'], undefined);
+        assert.deepEqual(list.json.result, {
+            ...legacyList,
+            resultType: 'complete',
+            ttlMs: 300000,
+            cacheScope: 'public',
+            _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
+        });
+
+        const call = await postModern(MAIN.port, M_CALL);
+        assert.equal(call.status, 200, call.body);
+        assert.deepEqual(call.json.result, {
+            ...legacyCall,
+            resultType: 'complete',
+            _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
+        });
+
+        // The legacy session still works after modern traffic on the same endpoint.
+        assert.equal((await legacy.send(LIST)).status, 200);
+    });
+
+    test('an Mcp-Session-Id header on a modern request is ignored', async () => {
+        const res = await postModern(MAIN.port, M_LIST, { 'mcp-session-id': 'not-a-session' });
+        assert.equal(res.status, 200);
+    });
+
+    test('Mcp-Name may use the Base64 sentinel', async () => {
+        const encoded = `=?base64?${Buffer.from('browser_instance').toString('base64')}?=`;
+        const res = await postModern(MAIN.port, M_CALL, { 'mcp-name': encoded });
+        assert.equal(res.status, 200, res.body);
+    });
+
+    test('unknown version -> 400 UnsupportedProtocolVersionError (-32022)', async () => {
+        const msg = modern('v1', 'tools/list', {}, { 'io.modelcontextprotocol/protocolVersion': '1900-01-01' });
+        const res = await postModern(MAIN.port, msg);
+        assert.equal(res.status, 400);
+        assert.deepEqual(res.json, {
+            jsonrpc: '2.0',
+            id: 'v1',
+            error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ALL_VERSIONS, requested: '1900-01-01' } },
+        });
+    });
+
+    const headerCases = [
+        ['MCP-Protocol-Version missing', M_LIST, { 'mcp-protocol-version': undefined }],
+        ['MCP-Protocol-Version differs from _meta', M_LIST, { 'mcp-protocol-version': '2025-11-25' }],
+        ['Mcp-Method missing', M_LIST, { 'mcp-method': undefined }],
+        ['Mcp-Method differs from method', M_LIST, { 'mcp-method': 'server/discover' }],
+        ['Mcp-Name missing on tools/call', M_CALL, { 'mcp-name': undefined }],
+        ['Mcp-Name differs from params.name', M_CALL, { 'mcp-name': 'browser_tab' }],
+        ['Mcp-Name with broken Base64', M_CALL, { 'mcp-name': '=?base64?***?=' }],
+    ];
+    for (const [name, msg, overrides] of headerCases) {
+        test(`${name} -> 400 HeaderMismatch (-32020)`, async () => {
+            const res = await postModern(MAIN.port, msg, overrides);
+            assert.equal(res.status, 400, res.body);
+            assert.equal(res.json.error.code, -32020);
+            assert.equal(res.json.id, msg.id);
+        });
+    }
+
+    test('required _meta fields missing -> 400 Invalid params (-32602)', async () => {
+        const noCaps = modern('p1', 'tools/list');
+        delete noCaps.params._meta['io.modelcontextprotocol/clientCapabilities'];
+        const res = await postModern(MAIN.port, noCaps);
+        assert.equal(res.status, 400);
+        assert.equal(res.json.error.code, -32602);
+
+        // Modern header, no _meta at all.
+        const bare = await request(MAIN.port, { method: 'POST', path: '/mcp', headers: { ...JSON_CT, ...BEARER, 'mcp-protocol-version': MODERN, 'mcp-method': 'tools/list' }, body: { jsonrpc: '2.0', id: 'p2', method: 'tools/list' } });
+        assert.equal(bare.status, 400);
+        assert.equal(bare.json.error.code, -32602);
+    });
+
+    test('a method this server does not implement in 2026-07-28 -> 404 Method not found (-32601)', async () => {
+        const res = await postModern(MAIN.port, modern('x1', 'ping'));
+        assert.equal(res.status, 404);
+        assert.equal(res.json.error.code, -32601);
+    });
+
+    test('unknown tool -> -32602', async () => {
+        const res = await postModern(MAIN.port, modern('t1', 'tools/call', { name: 'no_such_tool', arguments: {} }));
+        assert.equal(res.json.error.code, -32602);
+    });
+
+    test('a modern notification -> 202; a modern request in a batch -> 400', async () => {
+        const note = { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'gone', _meta: M_LIST.params._meta } };
+        const res = await request(MAIN.port, { method: 'POST', path: '/mcp', headers: { ...JSON_CT, ...BEARER, 'mcp-protocol-version': MODERN }, body: note });
+        assert.equal(res.status, 202);
+        const batch = await request(MAIN.port, { method: 'POST', path: '/mcp', headers: { ...JSON_CT, ...BEARER, 'mcp-protocol-version': MODERN }, body: [M_LIST] });
+        assert.equal(batch.status, 400);
+    });
+
+    test('a legacy version in _meta is served the legacy way (needs initialize)', async () => {
+        const msg = modern('lg', 'tools/list', {}, { 'io.modelcontextprotocol/protocolVersion': '2025-11-25' });
+        const res = await postModern(MAIN.port, msg);
+        assert.equal(res.status, 400);
+        assert.equal(res.json.error.code, -32600);
+    });
+
+    test('launch off answers in 2026-07-28 shape too', async () => {
+        const res = await postModern(LAUNCH_OFF.port, modern('n1', 'tools/call', { name: 'browser_instance', arguments: { action: 'new' } }));
+        assert.deepEqual(res.json.result, {
+            content: [{ type: 'text', text: LAUNCH_OFF_TEXT }],
+            isError: true,
+            resultType: 'complete',
+            _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
+        });
+    });
+});
+
+describe('2026-07-28 over --stdio', () => {
+    test('server up: server/discover, tools/list and tools/call match /mcp', async () => {
+        const bridge = startBridge({ MOONSURF_PORT: String(MAIN.port), MOONSURF_TOKEN: TOKEN });
+        for (const msg of [M_DISCOVER, M_LIST, M_CALL]) bridge.send(msg);
+        const viaStdio = [await bridge.next('d1'), await bridge.next('l1'), await bridge.next('c1')];
+        assert.equal((await bridge.end()).code, 0);
+        const viaHttp = [(await postModern(MAIN.port, M_DISCOVER)).json, (await postModern(MAIN.port, M_LIST)).json, (await postModern(MAIN.port, M_CALL)).json];
+        assert.deepEqual(viaStdio, viaHttp);
+    });
+
+    test('server down: answers server/discover, tools/list and tools/call locally', async () => {
+        const bridge = startBridge({ MOONSURF_PORT: String(NOTHING_PORT), MOONSURF_TOKEN: TOKEN });
+        for (const msg of [M_DISCOVER, M_LIST, M_CALL, modern('x', 'resources/list')]) bridge.send(msg);
+        const meta = { 'io.modelcontextprotocol/serverInfo': SERVER_INFO };
+        assert.deepEqual((await bridge.next('d1')).result, {
+            resultType: 'complete', supportedVersions: ALL_VERSIONS, capabilities: { tools: {} }, ttlMs: 0, cacheScope: 'public', _meta: meta,
+        });
+        assert.deepEqual((await bridge.next('l1')).result, {
+            resultType: 'complete', tools: JSON.parse(JSON.stringify(toolDefinitions)), ttlMs: 0, cacheScope: 'public', _meta: meta,
+        });
+        assert.deepEqual((await bridge.next('c1')).result, {
+            resultType: 'complete', content: [{ type: 'text', text: NOT_RUNNING }], isError: true, _meta: meta,
+        });
+        assert.equal((await bridge.next('x')).error.code, -32601);
+        assert.equal((await bridge.end()).code, 0);
+    });
+
+    test('unknown version -> -32022, missing capabilities -> -32602 (no server needed)', async () => {
+        const bridge = startBridge({ MOONSURF_PORT: String(NOTHING_PORT), MOONSURF_TOKEN: TOKEN });
+        bridge.send(modern('v', 'server/discover', {}, { 'io.modelcontextprotocol/protocolVersion': '1900-01-01' }));
+        const noCaps = modern('c', 'tools/list');
+        delete noCaps.params._meta['io.modelcontextprotocol/clientCapabilities'];
+        bridge.send(noCaps);
+        assert.deepEqual((await bridge.next('v')).error, { code: -32022, message: 'Unsupported protocol version', data: { supported: ALL_VERSIONS, requested: '1900-01-01' } });
+        assert.equal((await bridge.next('c')).error.code, -32602);
+        await bridge.end();
+    });
+
+    test('notifications/cancelled aborts a modern request: nothing is written for it', async () => {
+        const bridge = startBridge({ MOONSURF_PORT: String(MAIN.port), MOONSURF_TOKEN: TOKEN });
+        bridge.send(modern('slow', 'tools/call', { name: 'sleep', arguments: { duration: 1500 } }));
+        await new Promise(r => setTimeout(r, 300));
+        bridge.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'slow', _meta: M_LIST.params._meta } });
+        bridge.send(M_LIST);
+        await bridge.next('l1');
+        await new Promise(r => setTimeout(r, 1800));
+        assert.equal(bridge.answers.find(a => a.id === 'slow'), undefined);
+        await bridge.end();
+    });
+
+    test('legacy and modern clients share one bridge process', async () => {
+        const bridge = startBridge({ MOONSURF_PORT: String(MAIN.port), MOONSURF_TOKEN: TOKEN });
+        bridge.send(INIT);
+        bridge.send(INITIALIZED);
+        bridge.send(M_CALL);
+        bridge.send(CALL);
+        const [legacy, modernAnswer] = [await bridge.next(3), await bridge.next('c1')];
+        assert.equal(legacy.result.resultType, undefined);
+        assert.equal(modernAnswer.result.resultType, 'complete');
+        assert.deepEqual(legacy.result.content, modernAnswer.result.content);
+        await bridge.end();
     });
 });

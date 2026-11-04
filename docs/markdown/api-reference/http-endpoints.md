@@ -88,7 +88,30 @@ curl http://localhost:3300/info
 
 ### POST /mcp (Streamable HTTP)
 
-The current MCP transport (protocol revisions 2025-03-26 to 2025-11-25). Requires authentication when `AUTH_ENABLED=true`.
+The current MCP transport. Requires authentication when `AUTH_ENABLED=true`. It is dual-era, as MCP 2026-07-28 defines it: each request picks its era, and clients of both eras can use the endpoint at the same time. `GET /mcp` answers `405` in both: the server sends no server-initiated messages.
+
+#### 2026-07-28 (stateless)
+
+A request whose `params._meta` carries `io.modelcontextprotocol/protocolVersion` is served on its own, with no `initialize` and no session.
+
+```bash
+curl -i -X POST http://localhost:3300/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: browser_instance" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_instance","arguments":{"action":"list"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"curl","version":"1"}}}}'
+```
+
+- Methods: `server/discover` (supported versions, capabilities), `tools/list`, `tools/call`. Results carry `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and `tools/list` also carry `ttlMs` (300000) and `cacheScope: "public"`. Any other method: `404` with `-32601`. An unknown tool: `-32602`.
+- One request or notification per `POST` (no batches: `400`). A notification gets `202`. An `Mcp-Session-Id` header is ignored.
+- `io.modelcontextprotocol/protocolVersion` or `io.modelcontextprotocol/clientCapabilities` missing from `_meta`: `400` with `-32602`.
+- `MCP-Protocol-Version` and `Mcp-Method` are required on every request and `Mcp-Name` on `tools/call` (plain, or `=?base64?…?=`). Missing, or different from the body: `400` HeaderMismatch (`-32020`).
+- A version the server does not support: `400` UnsupportedProtocolVersionError, `{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"…"}}`. Choosing a 2025 version means using `initialize` (below).
+
+#### 2024-11-05 to 2025-11-25 (initialize)
 
 ```bash
 curl -i -X POST http://localhost:3300/mcp \
@@ -100,9 +123,9 @@ curl -i -X POST http://localhost:3300/mcp \
 
 - The body is one JSON-RPC message or a batch. Requests are answered with `application/json` (a batch with an array); a body of only notifications gets `202` and no body.
 - `initialize` answers with an `Mcp-Session-Id` header. Send it, and `MCP-Protocol-Version: <negotiated version>`, on every later request.
-- Without a session: `400`. Unknown or ended session (for example after a server restart): `404`; send `initialize` again.
+- Without a session: `400` with `-32600` (not a 2026-07-28 error code, so a client that speaks both eras falls back to `initialize`). Unknown or ended session (for example after a server restart): `404`; send `initialize` again.
 - Unsupported `MCP-Protocol-Version`: `400`. Missing: `2025-03-26` is assumed.
-- `DELETE /mcp` with `Mcp-Session-Id` ends the session (`204`). `GET /mcp` answers `405`: the server sends no server-initiated messages.
+- `DELETE /mcp` with `Mcp-Session-Id` ends the session (`204`).
 
 ### GET /sse
 

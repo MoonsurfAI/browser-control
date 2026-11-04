@@ -12,12 +12,12 @@ When the server runs on your own computer (the default: `REMOTE_MODE` off, bound
 
 The server speaks MCP in two ways:
 
-- **Streamable HTTP** at `http://localhost:3300/mcp` (protocol revisions 2025-03-26 to 2025-11-25). `initialize` returns an `Mcp-Session-Id` header that later requests must send; an unknown session answers `404` so the client starts over. `DELETE /mcp` ends a session. Use this for Claude Code, Cursor and any client that takes a URL and headers.
+- **Streamable HTTP** at `http://localhost:3300/mcp`, for Claude Code, Cursor and any client that takes a URL and headers. It serves both protocol eras. A 2026-07-28 client puts its protocol version in each request's `_meta` (and mirrors it in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers) and needs no session; `server/discover` lists the supported versions. A client of 2025-03-26 to 2025-11-25 starts with `initialize`, which returns an `Mcp-Session-Id` header that later requests must send; an unknown session answers `404` so the client starts over, and `DELETE /mcp` ends a session. Both kinds of client can use the server at the same time.
 - **HTTP+SSE** at `/sse` and `/message` (2024-11-05), kept for existing setups and the Docker image.
 
 With `AUTH_ENABLED=true`, both need `Authorization: Bearer <token>`.
 
-For apps that can only start a program (Claude Desktop), `moonsurf --stdio` is a bridge: it reads JSON-RPC lines on stdin, forwards them to `http://localhost:${MOONSURF_PORT:-3300}/mcp` and writes the answers to stdout (logs go to stderr). It sends the token from `MOONSURF_TOKEN`, else the `"token"` field of the JSON file at `MOONSURF_SETTINGS`, else Moonsurf Desktop's `settings.json` (`%APPDATA%\ai.moonsurf.desktop\` on Windows, `~/Library/Application Support/ai.moonsurf.desktop/` on macOS, `${XDG_CONFIG_HOME:-~/.config}/ai.moonsurf.desktop/` on Linux). While no server is running it still answers `initialize` and `tools/list`, and each tool call says "Moonsurf isn't running. Open Moonsurf Desktop."
+For apps that can only start a program (Claude Desktop), `moonsurf --stdio` is a bridge: it reads JSON-RPC lines on stdin, forwards them to `http://localhost:${MOONSURF_PORT:-3300}/mcp` and writes the answers to stdout (logs go to stderr). It sends the token from `MOONSURF_TOKEN`, else the `"token"` field of the JSON file at `MOONSURF_SETTINGS`, else Moonsurf Desktop's `settings.json` (`%APPDATA%\ai.moonsurf.desktop\` on Windows, `~/Library/Application Support/ai.moonsurf.desktop/` on macOS, `${XDG_CONFIG_HOME:-~/.config}/ai.moonsurf.desktop/` on Linux). It speaks both eras on stdio as well (`server/discover` and per-request `_meta`, or `initialize`). While no server is running it still answers `server/discover`, `initialize` and `tools/list`, and each tool call says "Moonsurf isn't running. Open Moonsurf Desktop."
 
 ```json
 { "mcpServers": { "moonsurf": { "command": "moonsurf", "args": ["--stdio"] } } }
@@ -36,7 +36,7 @@ For apps that can only start a program (Claude Desktop), `moonsurf --stdio` is a
 3. `node --experimental-sea-config` makes the blob and `postject` injects it into a copy of the running `node` binary (on macOS the signature is removed first and replaced with an ad-hoc one after).
 4. Output: `bin/moonsurf-server-<target triple>[.exe]` (`x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`) and its line in `bin/SHA256SUMS`.
 
-Build with the Node version you want to ship (Node 24 LTS): the binary is that Node plus a bundle of under 1 MB, about 90 MB in all. `npm run smoke:bin` checks the result: `--version`, `/health` on port 3290, `--install-skill` / `--uninstall-skill` in a temporary home, and `--stdio` with no server.
+Build with the Node version you want to ship (Node 24 LTS): the binary is that Node plus a bundle of under 1 MB, about 90 MB in all. `npm run smoke:bin` checks the result: `--version`, `/health` and a 2026-07-28 `server/discover` on port 3290, `--install-skill` / `--uninstall-skill` in a temporary home, and `--stdio` with no server (both eras).
 
 Each platform builds its own binary; there is no cross-compiling. `.github/workflows/binaries.yml` builds all four on a `v*` tag (or by hand), runs the tests and the smoke test, signs when the secrets are set (macOS: Developer ID with the hardened runtime and `build/entitlements.mac.plist`, then notarization; Windows: SSL.com eSigner) and attaches the binaries and a combined `SHA256SUMS` to the GitHub Release.
 
