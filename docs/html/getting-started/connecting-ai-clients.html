@@ -157,7 +157,7 @@
 <p>Add to your Claude Code MCP configuration (<code>~/.claude/mcp.json</code>):</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -172,14 +172,14 @@
 <p><strong>macOS</strong> (<code>~/Library/Application Support/Claude/mcp.json</code>):</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
 }</code></pre><p><strong>Windows</strong> (<code>%APPDATA%\Claude\mcp.json</code>):</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -197,14 +197,14 @@
 </ol>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
 }</code></pre><p>Or add to <code>.cursor/mcp.json</code> in your project:</p>
 <pre><code class="language-json">{
   &quot;servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -326,7 +326,7 @@ await fetch(messageEndpoint, {
 });</code></pre><h3>MCP Configuration with Token</h3>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse?token=your-auth-token&quot;
     }
   }
@@ -336,7 +336,7 @@ await fetch(messageEndpoint, {
 <pre><code class="language-bash">REMOTE_MODE=true AUTH_TOKENS=secret-token-123 moonsurf</code></pre><h3>Client Configuration</h3>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;https://your-server.com:3300/sse?token=secret-token-123&quot;
     }
   }

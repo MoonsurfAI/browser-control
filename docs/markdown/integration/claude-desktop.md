@@ -23,7 +23,7 @@ Create or edit the config file:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -35,7 +35,7 @@ Create or edit the config file:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://mcp.example.com/sse?token=your-secret-token"
     }
   }
@@ -76,7 +76,7 @@ mkdir -p "~/Library/Application Support/Claude"
 cat > "~/Library/Application Support/Claude/claude_desktop_config.json" << 'EOF'
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -93,7 +93,7 @@ New-Item -ItemType Directory -Force -Path "$env:APPDATA\Claude"
 @'
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -326,7 +326,7 @@ If running Moonsurf on a remote server:
    ```json
    {
      "mcpServers": {
-       "moonsurf": {
+       "moonsurf_browser": {
          "url": "https://your-server.com/sse?token=secret-token"
        }
      }

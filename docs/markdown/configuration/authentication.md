@@ -99,7 +99,7 @@ These endpoints don't require authentication:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse?token=your-secret-token"
     }
   }
@@ -111,7 +111,7 @@ These endpoints don't require authentication:
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse?token=your-secret-token"
     }
   }

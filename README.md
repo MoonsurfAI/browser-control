@@ -20,7 +20,7 @@ With `AUTH_ENABLED=true`, both need `Authorization: Bearer <token>`.
 For apps that can only start a program (Claude Desktop), `moonsurf --stdio` is a bridge: it reads JSON-RPC lines on stdin, forwards them to `http://localhost:${MOONSURF_PORT:-3300}/mcp` and writes the answers to stdout (logs go to stderr). It sends the token from `MOONSURF_TOKEN`, else the `"token"` field of the JSON file at `MOONSURF_SETTINGS`, else Moonsurf Desktop's `settings.json` (`%APPDATA%\ai.moonsurf.desktop\` on Windows, `~/Library/Application Support/ai.moonsurf.desktop/` on macOS, `${XDG_CONFIG_HOME:-~/.config}/ai.moonsurf.desktop/` on Linux). It speaks both eras on stdio as well (`server/discover` and per-request `_meta`, or `initialize`). While no server is running it still answers `server/discover`, `initialize` and `tools/list`, and each tool call says "Moonsurf isn't running. Open Moonsurf Desktop."
 
 ```json
-{ "mcpServers": { "moonsurf": { "command": "moonsurf", "args": ["--stdio"] } } }
+{ "mcpServers": { "moonsurf_browser": { "command": "moonsurf", "args": ["--stdio"] } } }
 ```
 
 ## Using your own Chrome only

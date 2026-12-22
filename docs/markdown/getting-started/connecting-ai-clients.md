@@ -40,7 +40,7 @@ Add to your Claude Code MCP configuration (`~/.claude/mcp.json`):
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -61,7 +61,7 @@ Claude Desktop supports MCP servers through its configuration file.
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -72,7 +72,7 @@ Claude Desktop supports MCP servers through its configuration file.
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -95,7 +95,7 @@ Cursor supports MCP through its settings.
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -107,7 +107,7 @@ Or add to `.cursor/mcp.json` in your project:
 ```json
 {
   "servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -340,7 +340,7 @@ await fetch(messageEndpoint, {
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse?token=your-auth-token"
     }
   }
@@ -362,7 +362,7 @@ REMOTE_MODE=true AUTH_TOKENS=secret-token-123 moonsurf
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://your-server.com:3300/sse?token=secret-token-123"
     }
   }

@@ -147,14 +147,14 @@
 <p>Create or edit the config file:</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
 }</code></pre><h3>With Authentication (Remote Server)</h3>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;https://mcp.example.com/sse?token=your-secret-token&quot;
     }
   }
@@ -173,7 +173,7 @@ mkdir -p &quot;~/Library/Application Support/Claude&quot;
 cat &gt; &quot;~/Library/Application Support/Claude/claude_desktop_config.json&quot; &lt;&lt; &#039;EOF&#039;
 {
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -186,7 +186,7 @@ New-Item -ItemType Directory -Force -Path &quot;$env:APPDATA\Claude&quot;
 @&#039;
 {
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -325,7 +325,7 @@ New-Item -ItemType Directory -Force -Path &quot;$env:APPDATA\Claude&quot;</code>
 <li><p>Include token in config:</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;https://your-server.com/sse?token=secret-token&quot;
     }
   }

@@ -149,7 +149,7 @@
 <h3>Basic Configuration</h3>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -157,7 +157,7 @@
 <p>For remote servers:</p>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;https://mcp.example.com/sse?token=your-secret-token&quot;
     }
   }
@@ -170,7 +170,7 @@
 <p>Create <code>.cursor/mcp.json</code> in your project root:</p>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -213,7 +213,7 @@ Cursor: I&#039;ll capture the current state for comparison.
 <p>Create <code>.cursor/mcp.json</code> in each project that needs browser automation:</p>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
@@ -222,14 +222,14 @@ Cursor: I&#039;ll capture the current state for comparison.
 <p><strong>Project A - <code>.cursor/mcp.json</code>:</strong></p>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3300/sse&quot;
     }
   }
 }</code></pre><p><strong>Project B - <code>.cursor/mcp.json</code>:</strong></p>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;http://localhost:3400/sse&quot;
     }
   }
@@ -237,7 +237,7 @@ Cursor: I&#039;ll capture the current state for comparison.
 <p>For team development:</p>
 <pre><code class="language-json">{
   &quot;mcp.servers&quot;: {
-    &quot;moonsurf&quot;: {
+    &quot;moonsurf_browser&quot;: {
       &quot;url&quot;: &quot;https://dev-tools.company.com/sse?token=team-token&quot;
     }
   }

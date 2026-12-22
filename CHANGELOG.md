@@ -9,6 +9,11 @@ This changelog documents major version releases only.
 - **Browser brand on instances.** `POST /register` accepts an optional `browser: { name, version? }` (sent by extension 2.1.2+, e.g. `{ "name": "Microsoft Edge", "version": "142" }`), and `GET /instances` returns it unchanged as `browser` on each instance. It is validated as untrusted input: an object whose `name` is a non-empty string of at most 50 characters, with `version` kept only when it is a non-empty string of at most 20 characters; any other field is dropped, and an invalid `name` drops the whole value. Older extensions that send no `browser` keep working; the field is then absent.
 - **Profile label on instances.** The extension can send `{ "type": "profile_label", "profileLabel": "Work" }` on its WebSocket after `hello`, and again when the person changes the name in its popup; `GET /instances` returns it as `profileLabel`. It is validated as untrusted input (1 to 40 characters after trimming, no control or text-direction characters); anything else, including an empty string, clears it. It is for display only and never selects a profile: `profileName` still does that.
 
+### Changed
+
+- **The `moonsurf-browser` skill is rewritten** for the current tools, used through MCP: it now has the `name` and `description` that the Agent Skills format needs to be found, starts from the user's own browser and tabs, and corrects options that never existed or have changed (`clear` on typing, `type` on content, `path` on upload, unquoted `:has-text()`). The task API stays in `docs/markdown/api-reference/rest-api.md`.
+- The docs name the MCP connection `moonsurf_browser`, as Moonsurf Desktop does.
+
 ### Fixed
 
 - **One entry per browser profile.** Extensions up to 2.1.2 can connect twice from the same profile, which showed as two browsers. `GET /instances`, `/health` and the MCP instance list now show only the newest connection from the same browser window. The other stays open and can still be called by its id.

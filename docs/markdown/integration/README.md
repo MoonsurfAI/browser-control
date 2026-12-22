@@ -42,7 +42,7 @@ Add to your MCP config file:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -97,7 +97,7 @@ No authentication required:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -111,7 +111,7 @@ Add token to URL:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://mcp.example.com/sse?token=your-secret-token"
     }
   }

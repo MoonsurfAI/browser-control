@@ -190,7 +190,7 @@ docker run -p 3300:3300 -e AUTH_TOKENS=your-token moonsurf
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://mcp.example.com/sse?token=your-token"
     }
   }

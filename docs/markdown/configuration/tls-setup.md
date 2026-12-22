@@ -221,7 +221,7 @@ Server output shows TLS status:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://mcp.example.com/sse?token=secret"
     }
   }

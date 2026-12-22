@@ -21,7 +21,7 @@ Cursor's MCP configuration is typically in your workspace or user settings.
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -35,7 +35,7 @@ For remote servers:
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://mcp.example.com/sse?token=your-secret-token"
     }
   }
@@ -67,7 +67,7 @@ Create `.cursor/mcp.json` in your project root:
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -167,7 +167,7 @@ Create `.cursor/mcp.json` in each project that needs browser automation:
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -182,7 +182,7 @@ If running multiple instances:
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -193,7 +193,7 @@ If running multiple instances:
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3400/sse"
     }
   }
@@ -207,7 +207,7 @@ For team development:
 ```json
 {
   "mcp.servers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://dev-tools.company.com/sse?token=team-token"
     }
   }

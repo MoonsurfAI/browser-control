@@ -52,7 +52,7 @@ npx @moonsurf/browser-control --uninstall-skill
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
@@ -66,7 +66,7 @@ For remote servers:
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "https://mcp.example.com/sse?token=your-secret-token"
     }
   }
@@ -288,7 +288,7 @@ PORT=3400 npx @moonsurf/browser-control
 # Config
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3400/sse"
     }
   }

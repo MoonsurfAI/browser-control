@@ -160,7 +160,7 @@ Or add to MCP config (`~/.claude/mcp.json`):
 ```json
 {
   "mcpServers": {
-    "moonsurf": {
+    "moonsurf_browser": {
       "url": "http://localhost:3300/sse"
     }
   }
