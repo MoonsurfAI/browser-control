@@ -321,7 +321,7 @@ function createRequestHandler(config: ServerConfig) {
                 status: 'ok',
                 version: VERSION,
                 build: BUILD_ID,
-                connectedInstances: instanceManager.getConnectedInstances().length,
+                connectedInstances: instanceManager.getConnectedBrowsers().length,
                 sseClients: sseClients.size,
                 mcpSessions: getStreamableSessionCount(),
                 auth: config.auth.enabled ? 'enabled' : 'disabled',
@@ -510,7 +510,7 @@ function createRequestHandler(config: ServerConfig) {
 
         // List instances
         if (url.pathname === '/instances' && req.method === 'GET') {
-            const instances = instanceManager.getConnectedInstances();
+            const instances = instanceManager.getConnectedBrowsers();
             sendJson(res, 200, {
                 instances: instances.map(inst => ({
                     id: inst.id,
@@ -527,6 +527,8 @@ function createRequestHandler(config: ServerConfig) {
                     // Extension-detected brand ({ name, version? }); absent for
                     // extensions older than 2.1.2 or when it could not tell.
                     browser: inst.browser,
+                    // The person's own name for the profile; absent when not set.
+                    profileLabel: inst.profileLabel,
                     windowId: inst.windowId,
                     connectedAt: inst.connectedAt,
                     lastActivity: inst.lastActivity,

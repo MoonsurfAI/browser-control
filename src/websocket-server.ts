@@ -88,6 +88,8 @@ function setupWebSocketHandlers(wss: WebSocketServer, port: number): void {
                         console.error(`[WebSocket:${port}] Unknown instance ${instanceId}`);
                         ws.close(4001, 'Unknown instance');
                     }
+                } else if (instanceId && message.type === 'profile_label') {
+                    instanceManager.setProfileLabel(instanceId, message.profileLabel);
                 } else if (instanceId) {
                     instanceManager.handleMessage(instanceId, message);
                 }

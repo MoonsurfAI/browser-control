@@ -322,7 +322,7 @@ async function executeOriginalTool(
 // ============================================================================
 
 function handleInstanceList(id: string | number): MCPResponse {
-    const instances = instanceManager.getConnectedInstances();
+    const instances = instanceManager.getConnectedBrowsers();
     return {
         jsonrpc: '2.0',
         id,

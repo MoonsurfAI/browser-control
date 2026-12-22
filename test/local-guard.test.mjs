@@ -23,7 +23,7 @@ import {
     WEB_STORE_EXTENSION_ID,
 } from '../dist/local-guard.js';
 import { loadConfig } from '../dist/config.js';
-import { normalizeBrowserBrand } from '../dist/instance-manager.js';
+import { instanceManager, normalizeBrowserBrand } from '../dist/instance-manager.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EXT_ORIGIN = `chrome-extension://${WEB_STORE_EXTENSION_ID}`;
@@ -118,6 +118,34 @@ function configWith(env) {
 function fakeReq({ method = 'GET', url = '/', headers = {} }) {
     return { method, url, headers };
 }
+
+describe('one entry per browser profile', () => {
+    test('two connections from one window count once, the newest', () => {
+        const chrome = { name: 'Google Chrome' };
+        const connect = (windowId, browser = chrome) => {
+            const { id } = instanceManager.register({ userAgent: 'probe', windowId, browser });
+            instanceManager.setWebSocket(id, { readyState: 1 });
+            return id;
+        };
+        const ids = [];
+        const listed = () => instanceManager.getConnectedBrowsers().map(i => i.id).sort();
+        try {
+            const spare = connect(7);
+            const current = connect(7);
+            const otherProfile = connect(8);
+            const otherBrowser = connect(7, { name: 'Brave' });
+            const noWindow = [connect(0), connect(0)];
+            ids.push(spare, current, otherProfile, otherBrowser, ...noWindow);
+            assert.deepEqual(listed(), [current, otherProfile, otherBrowser, ...noWindow].sort());
+            assert.ok(instanceManager.getInstance(spare), 'the spare can still be called by id');
+            // When the current one goes, the spare is what is left of the profile.
+            instanceManager.unregister(current);
+            assert.ok(listed().includes(spare));
+        } finally {
+            ids.forEach(id => instanceManager.unregister(id));
+        }
+    });
+});
 
 describe('guard mode', () => {
     test('active by default (local, loopback bind)', () => {
@@ -358,13 +386,13 @@ describe('REMOTE_MODE=true: guard off, behaviour as before', () => {
 // Browser brand: /register -> /instances (integration)
 // ============================================================================
 
-describe('browser brand passes from /register to /instances', () => {
+describe('browser brand and profile label reach /instances', () => {
     /**
      * Registers like the extension does, completes the hello handshake so the
      * instance counts as connected, reads its /instances entry, then closes the
      * socket (which unregisters it and frees the port for the next case).
      */
-    async function registerAndList(registration) {
+    async function registerAndList(registration, labels = []) {
         const res = await local({ method: 'POST', path: '/register', headers: { origin: EXT_ORIGIN, ...JSON_CT }, body: JSON.stringify(registration) });
         assert.equal(res.status, 200, res.body);
         const { instanceId, port } = JSON.parse(res.body);
@@ -387,6 +415,15 @@ describe('browser brand passes from /register to /instances', () => {
             const welcome = new Promise(resolve => ws.once('message', d => resolve(JSON.parse(d.toString()))));
             ws.send(JSON.stringify({ type: 'hello', instanceId }));
             assert.equal((await welcome).type, 'welcome');
+            for (const profileLabel of labels) {
+                ws.send(JSON.stringify({ type: 'profile_label', profileLabel }));
+            }
+            if (labels.length > 0) {
+                // The server has handled every message before a ping's pong.
+                const pong = new Promise(resolve => ws.once('pong', resolve));
+                ws.ping();
+                await pong;
+            }
 
             const list = await local({ path: '/instances', headers: BEARER });
             assert.equal(list.status, 200, list.body);
@@ -418,5 +455,22 @@ describe('browser brand passes from /register to /instances', () => {
         const entry = await registerAndList({ userAgent: 'probe', windowId: 1 });
         assert.equal('browser' in entry, false);
         assert.equal(entry.userAgent, 'probe');
+    });
+
+    test('the profile label is trimmed, replaced by a later one, and cleared by an empty one', async () => {
+        const probe = { userAgent: 'probe', windowId: 1 };
+        assert.equal('profileLabel' in await registerAndList(probe), false);
+        assert.equal((await registerAndList(probe, ['  Work '])).profileLabel, 'Work');
+        const renamed = await registerAndList(probe, ['Work', 'Büro 🏠']);
+        assert.equal(renamed.profileLabel, 'Büro 🏠');
+        assert.equal('profileName' in renamed, false, 'a label is not a managed profile name');
+        assert.equal('profileLabel' in await registerAndList(probe, ['Work', '']), false);
+    });
+
+    test('an invalid profile label is dropped', async () => {
+        for (const bad of ['x'.repeat(41), 'a\nb', '\u202Ekrow', 7, null, { a: 1 }]) {
+            const entry = await registerAndList({ userAgent: 'probe', windowId: 1 }, [bad]);
+            assert.equal('profileLabel' in entry, false, JSON.stringify(bad));
+        }
     });
 });

@@ -39,6 +39,22 @@ export function normalizeBrowserBrand(value: unknown): BrowserBrand | undefined 
     return brand;
 }
 
+/**
+ * The name the person gave this browser profile in the extension's popup, also
+ * untrusted input: 1 to 40 characters after trimming, with no control or
+ * text-direction characters. Anything else counts as no name.
+ */
+export function normalizeProfileLabel(value: unknown): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    if (trimmed.length === 0 || trimmed.length > 40 || /[\p{Cc}\u2028-\u202E\u2066-\u2069]/u.test(trimmed)) {
+        return undefined;
+    }
+    return trimmed;
+}
+
 class InstanceManager {
     private instances = new Map<string, BrowserInstance>();
     private portToInstance = new Map<number, string>();
@@ -173,6 +189,13 @@ class InstanceManager {
         this.disconnectCallbacks.push(callback);
     }
 
+    setProfileLabel(instanceId: string, value: unknown): void {
+        const instance = this.instances.get(instanceId);
+        if (instance) {
+            instance.profileLabel = normalizeProfileLabel(value);
+        }
+    }
+
     updateLastPong(instanceId: string): void {
         const instance = this.instances.get(instanceId);
         if (instance) {
@@ -245,6 +268,27 @@ class InstanceManager {
         return Array.from(this.instances.values()).filter(
             inst => this.isAlive(inst)
         );
+    }
+
+    /**
+     * Connected instances with one per browser profile, for showing to people
+     * and AI apps. Extensions up to 2.1.2 can open a second connection from the
+     * same profile. A window belongs to one profile, so two connections from
+     * the same window are the same profile; the newest is the one the extension
+     * uses. The spare stays open (and callable by id): closing it would make
+     * the extension reconnect, again and again.
+     */
+    getConnectedBrowsers(): BrowserInstance[] {
+        const newest = new Map<string, BrowserInstance>();
+        for (const inst of this.getConnectedInstances()) {
+            // 0 or nothing: the extension couldn't tell which window it is in.
+            const key = inst.windowId
+                ? JSON.stringify([inst.windowId, inst.browser?.name, inst.userAgent])
+                : inst.id;
+            // Registration order, so a later one replaces an earlier one.
+            newest.set(key, inst);
+        }
+        return [...newest.values()];
     }
 
     /**

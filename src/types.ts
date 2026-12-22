@@ -21,6 +21,12 @@ export interface BrowserInstance {
      * the extension could not tell.
      */
     browser?: BrowserBrand;
+    /**
+     * What the person calls this browser profile ("Work"), set in the
+     * extension's popup. For display only: unlike profileName it never
+     * identifies a managed profile or routes a task. Undefined when not set.
+     */
+    profileLabel?: string;
 }
 
 /** Browser brand reported by the extension, e.g. { name: 'Microsoft Edge', version: '142' }. */
@@ -103,7 +109,13 @@ export interface HelloMessage {
     instanceId: string;
 }
 
-export type ExtensionMessage = ToolResultMessage | ToolErrorMessage | HelloMessage;
+/** Sent after `hello` and whenever the person changes the name in the popup; an empty one clears it. */
+export interface ProfileLabelMessage {
+    type: 'profile_label';
+    profileLabel: string;
+}
+
+export type ExtensionMessage = ToolResultMessage | ToolErrorMessage | HelloMessage | ProfileLabelMessage;
 export type ServerMessage = ToolCallMessage;
 
 export interface PendingCall {
